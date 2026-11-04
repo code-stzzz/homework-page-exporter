@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>作业页面导出</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="report.js" defer></script>
+  <script src="archive.js" defer></script>
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <header class="hero">
+    <div class="brand">
+      <div class="mark" aria-hidden="true">作</div>
+      <div><div class="eyebrow">HOMEWORK · MARKDOWN</div><h1>作业页面导出</h1></div>
+    </div>
+    <p>保存学生作业详情、题目与代码，也支持班级作业表格。</p>
+    <label class="mode-bar">读取类型<select id="mode"><option value="auto">自动识别（推荐）</option><option value="detail">学生作业详情／页面正文</option><option value="table">班级作业表格</option></select></label>
+    <div class="hero-actions">
+      <button id="scan" class="primary">读取当前作业页面 <span aria-hidden="true">↗</span></button>
+      <button id="openLibrary" class="secondary">采集档案</button>
+      <span class="local"><span aria-hidden="true">●</span> 点击才读取 · 本地生成</span>
+    </div>
+  </header>
+
+  <main>
+    <div id="notice" role="status" aria-live="polite">先在 Edge 中打开学生作业详情或完成情况，再点击上方按钮。</div>
+    <section id="empty" class="empty">
+      <div class="paper" aria-hidden="true">MD</div>
+      <h2>让页面里的信息，变成文件</h2>
+      <p>作业详情／班级表格 → 核对预览 → 下载 Markdown</p>
+      <p class="muted">请手动展开题目、答案和源码后读取。尚未加载的内容，需另行采集。</p>
+      <button id="demoDetail" class="secondary">作业详情演示</button>
+      <button id="demo" class="secondary">班级表格演示</button>
+    </section>
+
+    <div id="workspace" hidden>
+      <div id="demoBanner" class="demo-banner" hidden>当前为虚构演示数据，并非你的学生作业。</div>
+      <section class="card">
+        <div class="section-heading"><span class="step">1</span><h2>选择采集内容</h2></div>
+        <p id="source" class="source"></p>
+        <div id="tablePanel">
+        <div class="fields two">
+          <label>页面表格<select id="table"></select></label>
+          <label>学生姓名所在列<select id="nameColumn"></select></label>
+        </div>
+        <fieldset><legend>题目所在列 <span class="muted">仅勾选题目，排除汇总、序号等列</span></legend><div id="questions" class="chips"></div></fieldset>
+        </div>
+        <div id="detailPanel" hidden>
+          <p class="detail-hint">已读取当前页面正文。代码块保留换行和缩进；图片仅保存说明，不自动转成代码。</p>
+          <div class="fields two"><label>学生姓名<input id="studentName" placeholder="请对照页面核对" maxlength="100"></label><label>上课时间<input id="lessonTime" placeholder="页面未识别时可补填" maxlength="120"></label></div>
+          <label class="scope-label">提交时间<input id="submittedAt" placeholder="页面未识别时可补填" maxlength="120"></label>
+        </div>
+        <div class="fields two metadata">
+          <label>班级<input id="className" placeholder="例如 HZ04…（选填）" maxlength="100"></label>
+          <label>课次<input id="lessonName" placeholder="例如 10月28日 · 循环练习（选填）" maxlength="150"></label>
+        </div>
+        <label class="scope-label">作业／上课日期<input id="lessonDate" type="date" required></label>
+        <p id="dateHint" class="scope-note">归档按此日期分类；请核对，采集日期可能与上课日期不同。</p>
+        <label class="scope-label">采集范围<input id="scope" placeholder="例如：某学生本课作业详情，已展开全部6题" maxlength="240"></label>
+        <p class="scope-note">请核对当前学生、课次与展开范围；班级表格还需核对分页、筛选和人数。</p>
+      </section>
+
+      <section class="card" id="tableReview">
+        <div class="section-heading"><span class="step">2</span><h2>核对逐人状态</h2><span id="count" class="badge"></span></div>
+        <div class="legend"><span><i class="dot passed"></i>已通过</span><span><i class="dot failed"></i>待订正</span><span><i class="dot pending"></i>待提交</span><span>－ 未分配</span><span>？ 待核对</span></div>
+        <div id="warnings" class="warnings"></div>
+        <div class="table-scroll"><table class="preview-table"><thead><tr><th><input type="checkbox" id="allRows" aria-label="保留全部学生" checked></th><th>学生</th><th>应做</th><th>已提交</th><th>已通过</th><th>待订正</th><th>待提交</th><th>待核对</th></tr></thead><tbody id="students"></tbody></table></div>
+        <p class="scope-note">取消勾选非学生行。遇到待核对状态，应做总数留空；已提交仅显示已识别下限。</p>
+      </section>
+
+      <section class="card" id="detailReview" hidden>
+        <div class="section-heading"><span class="step">2</span><h2>核对作业详情</h2><span id="detailCount" class="badge"></span></div>
+        <p id="detailMetrics" class="detail-hint"></p>
+        <div id="detailWarnings" class="warnings"></div>
+        <ol id="detailQuestions" class="detail-list"></ol>
+        <p class="scope-note">首次与最新结果分别保留，具体答题情况、答案、解析与老师点评见下方 Markdown 全文。</p>
+      </section>
+
+      <section class="card output-card">
+        <div class="section-heading"><span class="step">3</span><h2>预览并下载</h2></div>
+        <details><summary>查看 Markdown 全文</summary><textarea id="markdown" aria-label="Markdown 预览" readonly spellcheck="false"></textarea></details>
+        <label class="confirm"><input id="confirmed" type="checkbox"><span id="confirmLabel">我已核对姓名列、题目列、学生人数及状态。</span></label>
+        <div class="download-actions"><button id="saveArchive" class="primary" disabled>保存到采集档案</button><button id="downloadMd" class="secondary" disabled>下载 Markdown <span aria-hidden="true">↓</span></button><button id="downloadJson" class="secondary" disabled>下载 JSON</button></div>
+        <p id="archiveStatus" class="scope-note">保存后可持续累积同班学生与多次采集，到“采集档案”按日期和班级汇总导出。</p>
+      </section>
+    </div>
+    <footer>不自动翻页 · 不调用平台接口 · 不读取登录凭据 · 不上传数据<br>已保存的采集档案会在浏览器本地保留；未保存的预览关闭后丢弃。</footer>
+  </main>
+</body>
+</html>

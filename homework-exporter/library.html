@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>采集档案 · 作业页面导出</title><link rel="stylesheet" href="library.css"><script src="report.js" defer></script><script src="archive.js" defer></script><script src="library.js" defer></script></head>
+<body>
+  <header><div><p class="eyebrow">HOMEWORK · LOCAL ARCHIVE</p><h1>采集档案</h1><p>逐个学生采集，也能整理成一个班级的作业记录。</p></div><button id="refresh">刷新档案</button></header>
+  <main>
+    <p id="status" role="status" aria-live="polite">正在读取本地采集档案…</p>
+    <section class="card">
+      <div class="section-heading"><h2>按作业日期与班级查找</h2><span id="total"></span></div>
+      <div class="filters"><label>班级<select id="classFilter"><option value="">全部班级</option></select></label><label>开始日期<input id="from" type="date"></label><label>结束日期<input id="to" type="date"></label><button id="resetFilter">重置筛选</button></div>
+      <div class="actions"><button id="exportMd" class="primary">导出当前筛选汇总 MD</button><button id="exportJson">导出当前筛选备份 JSON</button><button id="deleteSelected" class="danger" disabled>删除勾选记录</button></div>
+      <p class="hint">汇总保留每份采集；多次采集不会直接累加分数，同名学生也不会自动合并。先核对范围，再用于反馈。</p>
+      <div id="records"></div>
+      <details id="previewBox" hidden><summary>查看汇总 Markdown</summary><textarea id="preview" readonly aria-label="汇总 Markdown 预览" spellcheck="false"></textarea></details>
+    </section>
+    <section class="card">
+      <h2>导入以前采集的文件</h2>
+      <p class="hint">支持本插件导出的单份 MD／JSON，以及采集档案备份 JSON。汇总 MD 用于阅读，恢复分类请使用 JSON 备份。可一次选择多份文件；缺少班级或日期时在下面补填。</p>
+      <div class="filters"><label>文件<input id="importFiles" type="file" accept=".md,.json" multiple></label><label>统一指定班级（选填）<input id="importClass" maxlength="100" placeholder="留空则沿用文件信息"></label><label>统一指定作业日期（选填）<input id="importDate" type="date"></label><button id="importButton">导入到采集档案</button></div>
+      <p class="hint">指定班级或日期会应用到本批全部导入文件。导入后的保留时间从本次导入算起；原作业日期仍用于分类。</p>
+    </section>
+    <section class="card">
+      <h2>定期清理</h2>
+      <label class="toggle"><input id="autoCleanup" type="checkbox">每 30 天清理一次：删除在插件中保存已满 30 天的记录。</label>
+      <p id="cleanupInfo" class="hint"></p>
+      <button id="cleanupNow" class="danger" disabled>立即清理已过期记录</button>
+      <p class="hint">浏览器关闭或休眠时可能延后，下次启动或打开档案时会补检查。只清理插件内的档案，已下载到电脑的文件不受影响。卸载插件会移除本地档案，请用 JSON 备份保留需要的数据。</p>
+    </section>
+    <footer>本地保存 · 不上传服务器 · 后台只维护档案和清理时间，不访问作业网页</footer>
+  </main>
+</body></html>

@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="popup.css">
   <script src="report.js" defer></script>
   <script src="archive.js" defer></script>
+  <script src="editor-reader.js" defer></script>
   <script src="popup.js" defer></script>
 </head>
 <body>
@@ -75,6 +76,10 @@
         <p id="detailMetrics" class="detail-hint"></p>
         <div id="detailWarnings" class="warnings"></div>
         <ol id="detailQuestions" class="detail-list"></ol>
+        <div id="sourceCodePanel" hidden>
+          <h2>弹窗源码</h2><p class="scope-note">请先在网页点“查看源码”，保持弹窗打开后读取。下方逐段核对来源及所属题目。</p>
+          <div id="sourceCodeList"></div>
+        </div>
         <p class="scope-note">首次与最新结果分别保留，具体答题情况、答案、解析与老师点评见下方 Markdown 全文。</p>
       </section>
 

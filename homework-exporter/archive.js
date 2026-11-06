@@ -46,7 +46,7 @@
   }
   function validateReport(report) {
     if (!report || typeof report !== "object" || typeof report.capturedAt !== "string" || !Number.isFinite(new Date(report.capturedAt).getTime())) throw new Error("记录缺少有效采集时间。");
-    for (const key of ["warnings", "questions", "attempts"]) if (report[key] !== undefined && !Array.isArray(report[key])) throw new Error("记录字段格式无效：" + key);
+    for (const key of ["warnings", "questions", "attempts", "sourceCodeBlocks"]) if (report[key] !== undefined && !Array.isArray(report[key])) throw new Error("记录字段格式无效：" + key);
     if (["detail", "document"].includes(report.mode)) {
       if (typeof report.bodyMarkdown !== "string" || !report.bodyMarkdown.trim()) throw new Error("详情记录没有正文。");
     } else if (!Array.isArray(report.students) || !report.students.length || !report.students.every(student => student && Array.isArray(student.questions) && student.counts)) throw new Error("不是可识别的作业详情或班级表格 JSON。");

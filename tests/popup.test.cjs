@@ -36,7 +36,7 @@ test("浏览器页面提取链路成功后可生成真实采集预览，页面�
   const chrome = {tabs: {query: async () => [{id: 10, url: "https://school.example/homework"}]}, scripting: {executeScript: async args => { calls++; assert.equal(args.target.tabId, 10); return args.files ? [] : [{result: snapshot}]; }}};
   const dom = popup(chrome); const doc = dom.window.document;
   doc.getElementById("scan").click(); await turn();
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   assert.equal(doc.getElementById("demoBanner").hidden, true);
   assert.equal(doc.querySelector("#source img"), null);
   assert.match(doc.getElementById("markdown").value, /测试学生/);
@@ -145,8 +145,48 @@ test("档案后台仅增加本地存储和定时权限，不声明全站、cooki
   assert.equal(manifest.host_permissions, undefined);
   assert.deepEqual(manifest.background, {service_worker: "background.js"});
   assert.equal(manifest.content_scripts, undefined);
-  for (const file of ["popup.js", "report.js", "extractor.js", "detail-extractor.js", "archive.js", "background.js", "library.js"]) {
+  for (const file of ["popup.js", "report.js", "extractor.js", "detail-extractor.js", "editor-reader.js", "archive.js", "background.js", "library.js"]) {
     const content = fs.readFileSync(path.join(folder, file), "utf8");
     assert.doesNotMatch(content, /\bfetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|chrome\.cookies|localStorage|sessionStorage/);
   }
+});
+
+test("源码文本传入隔离提取器，老师可核对源码题目与来源后导出", async () => {
+  const source = '#include <iostream>\nint main() {\n    int total = 1;\n}';
+  const snapshot = {pageTitle: "作业详情", source: "https://school.example/detail", capturedAt: "2026-11-06T01:00:00Z", tables: [], warnings: [], detail: {detected: true, metadata: {}, summary: {}, attempts: [], warnings: [], bodyMarkdown: "参考解析", questions: [{number: 5, title: "强化训练5", type: "编程题", requirement: "必做", codeBlocks: [], initialResult: "unknown", latestResult: "unknown"}], sourceCodeBlocks: [{text: source, language: "cpp", sourceKind: "student", dialogTitle: "查看源码", method: "编辑器完整值", complete: true, questionNumber: null}]}};
+  let passedModels;
+  const dom = popup({tabs: {query: async () => [{id: 1, url: snapshot.source}]}, scripting: {executeScript: async args => {
+    if (args.files) return [];
+    if (args.world === "MAIN") return [{result: [{path: "editor", text: source, complete: true}]}];
+    passedModels = args.args[0].editors; return [{result: snapshot}];
+  }}});
+  const doc = dom.window.document;
+  doc.getElementById("scan").click(); await turn();
+  assert.equal(passedModels[0].text, source);
+  assert.equal(doc.getElementById("sourceCodePanel").hidden, false);
+  assert.match(doc.getElementById("markdown").value, /题目未确认/);
+  doc.getElementById("confirmed").click();
+  const selector = doc.querySelector('#sourceCodeList select[aria-label="代码1所属题目"]');
+  selector.value = "5"; selector.dispatchEvent(new dom.window.Event("change"));
+  assert.equal(doc.getElementById("downloadMd").disabled, true);
+  assert.match(doc.getElementById("markdown").value, /第 5 题.*学生提交源码/);
+  assert.ok(doc.getElementById("markdown").value.includes("```cpp\n" + source + "\n```"));
+  const kind = doc.querySelector('#sourceCodeList select[aria-label="代码1来源"]');
+  kind.value = "reference"; kind.dispatchEvent(new dom.window.Event("change"));
+  assert.match(doc.getElementById("markdown").value, /第 5 题.*答案解析／参考代码/);
+  dom.window.close();
+});
+
+test("页面不允许完整编辑器读取时仍导出DOM正文，并传递回退标记", async () => {
+  let fallback;
+  const snapshot = {pageTitle: "作业", source: "https://school.example/detail", capturedAt: "2026-11-06T01:00:00Z", tables: [], warnings: [], detail: {detected: true, metadata: {}, summary: {}, attempts: [], questions: [], sourceCodeBlocks: [], warnings: [], bodyMarkdown: "已加载正文"}};
+  const dom = popup({tabs: {query: async () => [{id: 1, url: snapshot.source}]}, scripting: {executeScript: async args => {
+    if (args.files) return [];
+    if (args.world === "MAIN") throw new Error("page world unavailable");
+    fallback = args.args[0].editorReadFailed; return [{result: snapshot}];
+  }}});
+  const doc = dom.window.document; doc.getElementById("scan").click(); await turn();
+  assert.equal(fallback, true);
+  assert.match(doc.getElementById("markdown").value, /已加载正文/);
+  dom.window.close();
 });

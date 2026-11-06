@@ -53,7 +53,7 @@
     if (!detail?.bodyMarkdown?.trim()) throw new Error("没有读取到页面正文，请打开作业详情并展开内容后重试。");
     const meta = detail.metadata || {};
     const pick = key => text(options[key] !== undefined ? options[key] : meta[key]);
-    return {schemaVersion: 2, mode: "detail", pageTitle: snapshot.pageTitle, source: snapshot.source, capturedAt: snapshot.capturedAt, studentName: pick("studentName"), className: pick("className"), lessonName: pick("lessonName"), lessonTime: pick("lessonTime"), submittedAt: pick("submittedAt"), scope: text(options.scope) || "当前学生作业详情中已加载的页面内容（范围未确认）", warnings: [...detail.warnings], summary: detail.summary || {}, attempts: detail.attempts || [], questions: detail.questions || [], bodyMarkdown: detail.bodyMarkdown};
+    return {schemaVersion: 2, mode: "detail", pageTitle: snapshot.pageTitle, source: snapshot.source, capturedAt: snapshot.capturedAt, studentName: pick("studentName"), className: pick("className"), lessonName: pick("lessonName"), lessonTime: pick("lessonTime"), submittedAt: pick("submittedAt"), scope: text(options.scope) || "当前学生作业详情中已加载的页面内容（范围未确认）", warnings: [...detail.warnings], summary: detail.summary || {}, attempts: detail.attempts || [], questions: detail.questions || [], sourceCodeBlocks: detail.sourceCodeBlocks || [], bodyMarkdown: detail.bodyMarkdown};
   }
   function detailMarkdown(report) {
     const when = new Date(report.capturedAt).toLocaleString("zh-CN", {timeZone: "Asia/Shanghai", hour12: false});
@@ -67,6 +67,17 @@
       for (const attempt of report.attempts) lines.push(`- ${md(attempt.label)}：${attempt.items.map(item => `第 ${item.number} 题 ${item.status === "correct" ? "答对" : item.status === "incorrect" ? "答错" : "待核对"}`).join("；")}`);
     }
     lines.push("", "## 页面内容", "", report.bodyMarkdown, "");
+    if (report.sourceCodeBlocks?.length) {
+      lines.push("## 已打开弹窗中的源码", "", "> 源码来源与题目归属应对照页面核对；答案解析／参考代码不代表学生提交。", "");
+      for (const [index, block] of report.sourceCodeBlocks.entries()) {
+        const kind = block.sourceKind === "student" ? "学生提交源码" : block.sourceKind === "reference" ? "答案解析／参考代码" : "来源待核对的代码";
+        const question = block.questionNumber ? `第 ${block.questionNumber} 题${block.questionTitle ? " · " + block.questionTitle : ""}` : "题目未确认";
+        const code = String(block.text || "");
+        const fence = "`".repeat(Math.max(3, ...(code.match(/`+/g) || []).map(run => run.length + 1)));
+        const language = /^[\w+#-]*$/.test(block.language || "") ? block.language || "" : "";
+        lines.push(`### ${md(question)} · ${kind} ${index + 1}`, "", `- 弹窗标题：${md(block.dialogTitle)}`, `- 读取方式：${md(block.method)}`, `- 完整性：${block.complete ? "已取得文本容器或编辑器的完整值，仍请对照原页面核对" : "可能只有当前显示的部分代码，尚未确认完整"}`, `- 题目对应依据：${md(block.association || "待核对")}`, "", fence + language, code, fence, "");
+      }
+    }
     return lines.join("\n");
   }
   function filename(report, suffix = "md") {

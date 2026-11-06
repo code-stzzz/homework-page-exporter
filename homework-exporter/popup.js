@@ -156,6 +156,32 @@ function renderDetail() {
     item.append(element("small", `${question.type} · ${question.requirement} · ${question.codeBlocks.length} 个文本代码块 · 首次${states[question.initialResult]}／最新${states[question.latestResult]}`));
     $("detailQuestions").append(item);
   }
+  const sources = detail.sourceCodeBlocks || [];
+  $("sourceCodePanel").hidden = !sources.length;
+  $("sourceCodeList").replaceChildren();
+  for (const [index, block] of sources.entries()) {
+    const card = element("section", undefined, "source-code-card");
+    card.append(element("strong", `代码 ${index + 1} · ${block.dialogTitle || "源码窗口"}`));
+    card.append(element("p", `${block.method || "页面文本"} · ${block.complete ? "已读取完整文本值，请对照核对" : "可能仅有部分代码，需核对完整性"}`));
+    const fields = element("div", undefined, "fields two");
+    const questionLabel = element("label", "所属题目"); const questionSelect = element("select");
+    questionSelect.setAttribute("aria-label", `代码${index + 1}所属题目`);
+    fillSelect(questionSelect, [{value: "", label: "题目未确认"}, ...detail.questions.map(q => ({value: q.number, label: `第${q.number}题 · ${q.title}`}))], block.questionNumber || "");
+    questionSelect.addEventListener("change", () => {
+      const question = detail.questions.find(q => String(q.number) === questionSelect.value);
+      block.questionNumber = question?.number || null; block.questionTitle = question?.title || "";
+      block.association = question ? "老师在插件中手动核对题目" : "题目未确认";
+      updatePreview();
+    });
+    questionLabel.append(questionSelect);
+    const kindLabel = element("label", "代码来源"); const kindSelect = element("select");
+    kindSelect.setAttribute("aria-label", `代码${index + 1}来源`);
+    fillSelect(kindSelect, [{value: "unknown", label: "来源待核对"}, {value: "student", label: "学生提交源码"}, {value: "reference", label: "答案解析／参考代码"}], block.sourceKind || "unknown");
+    kindSelect.addEventListener("change", () => { block.sourceKind = kindSelect.value; updatePreview(); });
+    kindLabel.append(kindSelect); fields.append(questionLabel, kindLabel); card.append(fields);
+    const preview = element("textarea"); preview.readOnly = true; preview.spellcheck = false; preview.value = block.text; preview.setAttribute("aria-label", `代码${index + 1}预览`);
+    card.append(preview); $("sourceCodeList").append(card);
+  }
 }
 async function scan() {
   if (busy) return;
@@ -167,7 +193,12 @@ async function scan() {
     if (!tab?.id || !/^https?:\/\//i.test(tab.url || "")) throw new Error("请切换到已登录的作业网站（http/https页面），再点击插件。浏览器设置、新标签页、PDF和本地文件不属于本版读取范围。");
     if (/\/(?:user\/)?login(?:\/|$|\?)/i.test(new URL(tab.url).pathname)) throw new Error("当前是登录页面，请先在 Edge 正常登录并打开作业详情，再读取。");
     await chrome.scripting.executeScript({target: {tabId: tab.id}, files: ["detail-extractor.js", "extractor.js"]});
-    const results = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: () => ({...globalThis.HomeworkExtractor.extractDocument(document), detail: globalThis.HomeworkDetails.extractDocument(document)})});
+    let editors = [], editorReadFailed = false;
+    try {
+      const modelResults = await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", func: HomeworkEditors.captureLoadedEditors});
+      if (Array.isArray(modelResults[0]?.result)) editors = modelResults[0].result;
+    } catch { editorReadFailed = true; }
+    const results = await chrome.scripting.executeScript({target: {tabId: tab.id}, args: [{editors, editorReadFailed}], func: options => ({...globalThis.HomeworkExtractor.extractDocument(document), detail: globalThis.HomeworkDetails.extractDocument(document, options)})});
     if (!results[0]?.result) throw new Error("页面没有返回采集内容，请刷新作业页面后重试。");
     showSnapshot(results[0].result);
   } catch (error) {

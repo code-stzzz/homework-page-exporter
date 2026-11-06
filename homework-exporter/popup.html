@@ -20,6 +20,7 @@
     <label class="mode-bar">读取类型<select id="mode"><option value="auto">自动识别（推荐）</option><option value="detail">学生作业详情／页面正文</option><option value="table">班级作业表格</option></select></label>
     <div class="hero-actions">
       <button id="scan" class="primary">读取当前作业页面 <span aria-hidden="true">↗</span></button>
+      <button id="autoSource" class="primary">逐题读取全部源码</button>
       <button id="openLibrary" class="secondary">采集档案</button>
       <span class="local"><span aria-hidden="true">●</span> 点击才读取 · 本地生成</span>
     </div>
@@ -27,6 +28,11 @@
 
   <main>
     <div id="notice" role="status" aria-live="polite">先在 Edge 中打开学生作业详情或完成情况，再点击上方按钮。</div>
+    <section id="autoProgress" class="card" hidden>
+      <div class="section-heading"><h2>逐题读取源码</h2><button id="stopAuto" class="secondary">停止读取</button></div>
+      <p id="autoMessage" role="status" aria-live="polite"></p><ol id="autoItems" class="detail-list"></ol>
+      <p class="scope-note">只处理当前学生本页已加载的“查看源码”入口。运行时请保持作业页不变；可关闭插件弹窗，再打开查看进度。刷新或关闭作业网页会结束本次读取。</p>
+    </section>
     <section id="empty" class="empty">
       <div class="paper" aria-hidden="true">MD</div>
       <h2>让页面里的信息，变成文件</h2>

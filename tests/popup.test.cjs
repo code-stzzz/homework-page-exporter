@@ -145,7 +145,7 @@ test("档案后台仅增加本地存储和定时权限，不声明全站、cooki
   assert.equal(manifest.host_permissions, undefined);
   assert.deepEqual(manifest.background, {service_worker: "background.js"});
   assert.equal(manifest.content_scripts, undefined);
-  for (const file of ["popup.js", "report.js", "extractor.js", "detail-extractor.js", "editor-reader.js", "archive.js", "background.js", "library.js"]) {
+  for (const file of ["popup.js", "report.js", "extractor.js", "detail-extractor.js", "editor-reader.js", "auto-source.js", "archive.js", "background.js", "library.js"]) {
     const content = fs.readFileSync(path.join(folder, file), "utf8");
     assert.doesNotMatch(content, /\bfetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|chrome\.cookies|localStorage|sessionStorage/);
   }

@@ -9,6 +9,8 @@ let currentReport = null;
 let busy = false;
 let currentMode = "table";
 let isDemo = false;
+let autoPollTimer = null;
+let autoPollVersion = 0;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -206,6 +208,72 @@ async function scan() {
     notice(`读取未完成：${error.message || String(error)}`, "error");
   } finally { busy = false; $("scan").disabled = false; $("demo").disabled = false; $("demoDetail").disabled = false; $("mode").disabled = false; }
 }
+function autoControls(running) {
+  busy = running;
+  for (const id of ["scan", "autoSource", "demo", "demoDetail", "mode"]) $(id).disabled = running;
+  $("stopAuto").disabled = !running;
+}
+function showAutoProgress(state) {
+  $("autoProgress").hidden = false;
+  $("autoMessage").textContent = `${state.message}（已处理 ${state.processed}/${state.total}，取得 ${state.collected} 段代码）`;
+  $("autoItems").replaceChildren();
+  const labels = {pending: "等待", reading: "读取中", success: "已读取", partial: "部分代码", failed: "失败", stopped: "已停止", "not-read": "未读取"};
+  for (const item of state.items || []) $("autoItems").append(element("li", `${item.questionTitle}：${labels[item.status] || item.status}${item.reason ? " · " + item.reason : ""}`));
+}
+async function getAutoState(tabId) {
+  const results = await chrome.scripting.executeScript({target: {tabId}, world: "MAIN", func: () => globalThis.HomeworkAutoSources?.status(document) || null});
+  return results[0]?.result || null;
+}
+function acceptAutoState(state, tabId) {
+  showAutoProgress(state); autoControls(state.running);
+  if (!state.running) {
+    if (state.snapshot) { $("mode").value = "detail"; showSnapshot(state.snapshot); }
+    notice(state.message, state.status === "complete" ? "success" : "info");
+  } else scheduleAutoPoll(tabId);
+}
+function scheduleAutoPoll(tabId) {
+  clearTimeout(autoPollTimer);
+  const version = ++autoPollVersion;
+  autoPollTimer = setTimeout(async () => {
+    try {
+      const state = await getAutoState(tabId);
+      if (version !== autoPollVersion) return;
+      if (!state) throw new Error("作业页面已切换或任务状态丢失，请回到原作业页检查后重新读取。");
+      acceptAutoState(state, tabId);
+    } catch (error) { autoControls(false); notice(error.message || String(error), "error"); }
+  }, 600);
+}
+async function startAuto() {
+  if (busy) return;
+  autoControls(true); notice("正在准备逐题读取当前学生的编程题源码…");
+  try {
+    if (!globalThis.chrome?.scripting) throw new Error("请在 Edge 中打开已安装的插件后使用逐题读取。");
+    const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+    if (!tab?.id || !/^https?:\/\//i.test(tab.url || "") || /\/(?:user\/)?login(?:\/|$)/i.test(new URL(tab.url).pathname)) throw new Error("请先登录并打开当前学生的作业详情页面。");
+    await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", files: ["detail-extractor.js", "editor-reader.js", "extractor.js", "auto-source.js"]});
+    const results = await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", func: () => globalThis.HomeworkAutoSources.start(document)});
+    if (!results[0]?.result) throw new Error("页面没有返回任务状态。");
+    clearSnapshot(); acceptAutoState(results[0].result, tab.id);
+  } catch (error) { autoControls(false); notice(`逐题读取未开始：${error.message || String(error)}`, "error"); }
+}
+async function stopAuto() {
+  $("stopAuto").disabled = true;
+  try {
+    const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+    const results = await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", func: () => globalThis.HomeworkAutoSources?.stop(document) || null});
+    if (results[0]?.result) { showAutoProgress(results[0].result); scheduleAutoPoll(tab.id); }
+    else throw new Error("原页面任务不可用，请回到开始读取的作业页。");
+  } catch (error) { autoControls(false); notice(error.message || String(error), "error"); }
+}
+async function restoreAuto() {
+  if (!globalThis.chrome?.runtime?.id || !chrome.scripting || !chrome.tabs?.query) return;
+  try {
+    const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+    if (!tab?.id || !/^https?:\/\//i.test(tab.url || "")) return;
+    const state = await getAutoState(tab.id);
+    if (state && !busy && !snapshot) acceptAutoState(state, tab.id);
+  } catch { /* Ordinary pages do not have an automatic collection job. */ }
+}
 function detailDemoSnapshot() {
   return {schemaVersion: 2, pageTitle: "演示数据 · 学生作业详情", source: "虚构演示（非真实页面）", capturedAt: new Date().toISOString(), tables: [], warnings: [], detail: {
     detected: true, metadata: {studentName: "示例学生甲（虚构）", className: "演示班级（虚构）", lessonName: "第13课-分支结构（三）", lessonTime: "2026-10-24 15:30", submittedAt: "2026-10-24 17:49"}, summary: {total: "2", correct: "1", wrong: "0", creative: "1"}, warnings: ["虚构详情演示，不用于实际反馈。"], attempts: [{label: "首次答题结果", items: [{number: 1, status: "incorrect"}]}, {label: "最新答题结果", items: [{number: 1, status: "correct"}]}],
@@ -254,6 +322,8 @@ async function openLibrary() {
 }
 
 $("scan").addEventListener("click", scan);
+$("autoSource").addEventListener("click", startAuto);
+$("stopAuto").addEventListener("click", stopAuto);
 $("demo").addEventListener("click", () => { $("mode").value = "auto"; showSnapshot(demoSnapshot(), true); });
 $("demoDetail").addEventListener("click", () => { $("mode").value = "auto"; showSnapshot(detailDemoSnapshot(), true); });
 $("mode").addEventListener("change", () => { if (snapshot) showSnapshot(snapshot, isDemo); });
@@ -266,3 +336,4 @@ $("saveArchive").addEventListener("click", saveArchive);
 $("openLibrary").addEventListener("click", openLibrary);
 $("downloadMd").addEventListener("click", () => download("md"));
 $("downloadJson").addEventListener("click", () => download("json"));
+restoreAuto();

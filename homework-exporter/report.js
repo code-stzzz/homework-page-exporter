@@ -53,7 +53,7 @@
     if (!detail?.bodyMarkdown?.trim()) throw new Error("没有读取到页面正文，请打开作业详情并展开内容后重试。");
     const meta = detail.metadata || {};
     const pick = key => text(options[key] !== undefined ? options[key] : meta[key]);
-    return {schemaVersion: 2, mode: "detail", pageTitle: snapshot.pageTitle, source: snapshot.source, capturedAt: snapshot.capturedAt, studentName: pick("studentName"), className: pick("className"), lessonName: pick("lessonName"), lessonTime: pick("lessonTime"), submittedAt: pick("submittedAt"), scope: text(options.scope) || "当前学生作业详情中已加载的页面内容（范围未确认）", warnings: [...detail.warnings], summary: detail.summary || {}, attempts: detail.attempts || [], questions: detail.questions || [], sourceCodeBlocks: detail.sourceCodeBlocks || [], bodyMarkdown: detail.bodyMarkdown};
+    return {schemaVersion: 2, mode: "detail", pageTitle: snapshot.pageTitle, source: snapshot.source, capturedAt: snapshot.capturedAt, studentName: pick("studentName"), className: pick("className"), lessonName: pick("lessonName"), lessonTime: pick("lessonTime"), submittedAt: pick("submittedAt"), scope: text(options.scope) || "当前学生作业详情中已加载的页面内容（范围未确认）", warnings: [...detail.warnings], summary: detail.summary || {}, attempts: detail.attempts || [], questions: detail.questions || [], sourceCodeBlocks: detail.sourceCodeBlocks || [], sourceCollection: detail.sourceCollection || null, bodyMarkdown: detail.bodyMarkdown};
   }
   function detailMarkdown(report) {
     const when = new Date(report.capturedAt).toLocaleString("zh-CN", {timeZone: "Asia/Shanghai", hour12: false});
@@ -65,6 +65,14 @@
     if (report.attempts.length) {
       lines.push("", "## 首次与最新答题结果", "");
       for (const attempt of report.attempts) lines.push(`- ${md(attempt.label)}：${attempt.items.map(item => `第 ${item.number} 题 ${item.status === "correct" ? "答对" : item.status === "incorrect" ? "答错" : "待核对"}`).join("；")}`);
+    }
+    if (report.sourceCollection) {
+      const collection = report.sourceCollection;
+      lines.push("", "## 自动源码读取结果", "", `- 发现源码入口：${collection.discovered} 个；本次处理范围：${collection.total} 个`, `- 已读取：${collection.success} 个；部分代码：${collection.partial} 个`, `- 运行结果：${md(collection.message)}`, "", "| 题目 | 读取状态 | 说明 |", "| --- | --- | --- |");
+      if (collection.startedAt && collection.finishedAt) lines.splice(lines.length - 3, 0, `- 源码读取开始：${new Date(collection.startedAt).toLocaleString("zh-CN", {timeZone: "Asia/Shanghai", hour12: false})}（北京时间）`, `- 源码读取结束：${new Date(collection.finishedAt).toLocaleString("zh-CN", {timeZone: "Asia/Shanghai", hour12: false})}（北京时间）`);
+      const status = {success: "已读取", partial: "部分代码", failed: "失败", stopped: "已停止", "not-read": "未读取"};
+      for (const item of collection.items || []) lines.push(`| ${md(item.questionTitle)} | ${status[item.status] || "待核对"} | ${md(item.reason)} |`);
+      lines.push("", "> 失败或未读取项不代表学生未提交；参考答案不会作为学生源码补齐。", "");
     }
     lines.push("", "## 页面内容", "", report.bodyMarkdown, "");
     if (report.sourceCodeBlocks?.length) {

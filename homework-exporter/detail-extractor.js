@@ -141,6 +141,14 @@
     cards = [...new Set(cards)].filter(node => !cards.some(other => other !== node && other.contains(node)));
     const order = new Map([...root.querySelectorAll("*")].map((node, index) => [node, index]));
     cards.sort((a, b) => order.get(a) - order.get(b));
+    const sourceLinks = [...root.querySelectorAll("a,button,span")].filter(node => visible(node) && !node.closest(DIALOG) && flat(rawText(node)) === "查看源码");
+    const sourceTargets = sourceLinks.filter(node => !sourceLinks.some(other => other !== node && node.contains(other))).map(node => {
+      const card = cards.find(card => card.contains(node));
+      const titleNode = card && titleAnchors.find(anchor => card.contains(anchor));
+      const title = titleNode ? flat(rawText(titleNode)).replace(/查看源码.*$/, "").trim() : "题目未确认";
+      const number = card ? Number(flat(rawText(card)).match(/^\s*(\d+)\s*[.、．]/)?.[1] || title.match(/(\d+)/)?.[1]) || null : null;
+      return {path: pathOf(node), questionNumber: number, questionTitle: title};
+    });
 
     function codeText(node) {
       const loaded = editorValues.get(pathOf(node));
@@ -270,7 +278,7 @@
     if (root.querySelector("canvas")) warnings.push("页面存在 Canvas 绘制内容，不能直接按文字导出。");
     warnings.push("仅记录当前页面已加载的可见内容；历史答题记录、查看源码弹窗等需手动打开后重新读取。顶部首次与最新结果分别记录，不推断未显示的提交历史。");
     if (!sourceCodeBlocks.length && [...root.querySelectorAll("a,button,span")].some(node => visible(node) && flat(rawText(node)) === "查看源码")) warnings.push("本次未取得已打开弹窗的学生源码。请先点题目旁“查看源码”，保持窗口打开后再读取；答案解析中的代码仍属于参考代码。");
-    return {detected: detected || sourceCodeBlocks.length > 0, metadata, summary, attempts, questions, imageCount, bodyMarkdown, sourceCodeBlocks, warnings};
+    return {detected: detected || sourceCodeBlocks.length > 0, metadata, summary, attempts, questions, imageCount, bodyMarkdown, sourceCodeBlocks, sourceTargets, warnings};
   }
   return {extractDocument};
 });

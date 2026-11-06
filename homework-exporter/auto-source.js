@@ -1,0 +1,146 @@
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory(require("./detail-extractor.js"), require("./editor-reader.js"), require("./extractor.js"));
+  else root.HomeworkAutoSources = factory(root.HomeworkDetails, root.HomeworkEditors, root.HomeworkExtractor);
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Details, Editors, Tables) {
+  "use strict";
+  const KEY = "__homeworkPageExporterSourceJobV1";
+  const DIALOG = "[role='dialog'],dialog[open],.el-dialog__wrapper,.el-dialog,.el-message-box,.ant-modal,.ivu-modal,.v-dialog,.layui-layer";
+  const flat = value => String(value || "").replace(/\s+/g, " ").trim();
+  function visible(node) {
+    for (let el = node; el; el = el.parentElement) {
+      const style = el.ownerDocument.defaultView.getComputedStyle(el);
+      if (el.hidden || el.getAttribute("aria-hidden") === "true" || style.display === "none" || ["hidden", "collapse"].includes(style.visibility)) return false;
+    }
+    return true;
+  }
+  function dialogs(doc, shown = true) { return [...doc.querySelectorAll(DIALOG)].filter(node => (!shown || visible(node)) && !node.parentElement?.closest(DIALOG)); }
+  function signature(blocks) { return JSON.stringify(blocks.map(block => block.text)); }
+  function rawCode(dialog) {
+    return [...dialog.querySelectorAll("pre,code,textarea,.CodeMirror-code,.ace_text-layer,.view-lines,.cm-content")].filter(node => !node.parentElement?.closest("pre,code,textarea,.CodeMirror-code,.ace_text-layer,.view-lines,.cm-content")).map(node => node.tagName === "TEXTAREA" ? node.value : node.textContent).join("\n").replace(/\r\n?/g, "\n").trim();
+  }
+  function loading(dialog) { return [...dialog.querySelectorAll("[aria-busy='true'],.el-loading-mask,.ant-spin-spinning,.ivu-spin,.loading")].some(visible) || dialog.getAttribute("aria-busy") === "true"; }
+  function read(doc) {
+    let editors = [], failed = false;
+    try { editors = Editors.captureLoadedEditors(); } catch { failed = true; }
+    return Details.extractDocument(doc, {editors, editorReadFailed: failed});
+  }
+  const sleep = (doc, ms) => new Promise(resolve => doc.defaultView.setTimeout(resolve, ms));
+  function check(doc, job) {
+    if (job.cancelled) throw new Error("已停止逐题读取");
+    if (doc.location.href !== job.url) throw new Error("页面已切换，已停止读取，防止混入其他学生的数据");
+  }
+  function identity(detail) { return JSON.stringify(detail.metadata || {}); }
+  function view(doc) {
+    const job = doc.defaultView[KEY];
+    if (!job || doc.location.href !== job.url) return null;
+    return {id: job.id, running: job.running, status: job.status, message: job.message, total: job.items.length, discovered: job.discovered, processed: job.items.filter(item => !["pending", "reading", "not-read"].includes(item.status)).length, collected: job.blocks.length, items: job.items.map(({questionNumber, questionTitle, status, reason}) => ({questionNumber, questionTitle, status, reason})), snapshot: job.running ? null : job.snapshot};
+  }
+  async function closeOwned(doc, job, dialog) {
+    if (!dialog || !dialog.isConnected || !visible(dialog) || doc.location.href !== job.url) return true;
+    const controls = [...dialog.querySelectorAll(".el-dialog__headerbtn,.el-message-box__headerbtn,.ant-modal-close,.ivu-modal-close,[aria-label='Close'],[aria-label='关闭'],button,a,[role='button']")].filter(visible);
+    const close = controls.find(node => node.matches(".el-dialog__headerbtn,.el-message-box__headerbtn,.ant-modal-close,.ivu-modal-close,[aria-label='Close'],[aria-label='关闭']")) || controls.find(node => /^(关闭|取消|Close|Cancel)$/.test(flat(node.textContent)));
+    if (close && !(close.tagName === "BUTTON" && close.form && close.type !== "button")) close.click();
+    else if (dialog.tagName === "DIALOG" && typeof dialog.close === "function") dialog.close();
+    else return false;
+    const end = Date.now() + job.options.closeTimeoutMs;
+    while (Date.now() < end && dialog.isConnected && visible(dialog)) await sleep(doc, job.options.pollMs);
+    return !dialog.isConnected || !visible(dialog);
+  }
+  async function captureOne(doc, job, item) {
+    check(doc, job);
+    if (dialogs(doc).length) throw new Error("出现了其他弹窗，已停止；请先关闭弹窗再重新读取");
+    const current = read(doc);
+    if (identity(current) !== job.identity) throw new Error("学生或课次信息变化，已停止，防止源码归错学生");
+    const freshTarget = current.sourceTargets.find(target => target.path === item.path && target.questionNumber === item.questionNumber && target.questionTitle === item.questionTitle);
+    const link = freshTarget && doc.querySelector(item.path);
+    if (!link?.isConnected || !visible(link) || flat(link.textContent) !== "查看源码") throw new Error("本题源码入口已变化，请重新采集当前页面");
+    const actionable = link.closest("a,button") || link;
+    if (actionable.disabled || actionable.getAttribute("aria-disabled") === "true" || actionable.matches(".disabled,.is-disabled") || doc.defaultView.getComputedStyle(actionable).pointerEvents === "none") return {status: "failed", reason: "源码入口不可用"};
+    if (actionable.tagName === "BUTTON" && actionable.form && actionable.type !== "button") return {status: "failed", reason: "入口可能提交表单，未自动点击"};
+    if (actionable.tagName === "A") {
+      const href = (actionable.getAttribute("href") || "").trim();
+      if ((href && !/^(#|javascript:\s*(?:;|void\s*\(\s*0\s*\)\s*;?)?$)/i.test(href)) || actionable.target === "_blank") return {status: "failed", reason: "源码入口会跳转新页面，未自动打开"};
+    }
+    const before = new Map(dialogs(doc, false).map(dialog => [dialog, rawCode(dialog)]));
+    let active = null, candidate = null, stableText = "", stableSince = 0, emptySeen = false, fresh = false;
+    {
+      link.click();
+      const end = Date.now() + job.options.loadTimeoutMs;
+      while (Date.now() < end) {
+        check(doc, job);
+        const opened = dialogs(doc);
+        if (opened.length > 1) throw new Error("同时出现多个窗口，无法可靠对应本题，已停止");
+        if (opened.length === 1) {
+          active = opened[0]; job.ownedDialog = active;
+          if (loading(active)) { emptySeen = true; candidate = null; stableSince = 0; await sleep(doc, job.options.pollMs); continue; }
+          const detail = read(doc);
+          const blocks = detail.sourceCodeBlocks.filter(block => block.sourceKind !== "reference" && (block.sourceKind === "student" || (item.questionNumber && block.questionNumber === item.questionNumber)) && block.text.trim() && !/^(?:加载中|正在加载|loading|暂无源码|暂无代码|暂无提交|未提交|无代码)[.。…\s!！]*$/i.test(flat(block.text)));
+          if (!blocks.length) { emptySeen = true; candidate = null; stableSince = 0; }
+          else {
+            const key = signature(blocks);
+            const raw = rawCode(active);
+            // Reused dialogs can still contain the last question's code. Require evidence
+            // of fresh content; identical legitimate programs may conservatively time out.
+            // DOM highlighting/reflow alone does not prove that a reused model refreshed.
+            fresh = emptySeen || (key !== job.previousSignature && (Boolean(job.previousSignature) || !before.has(active) || raw !== before.get(active)));
+            if (key !== stableText) { stableText = key; stableSince = Date.now(); }
+            candidate = blocks;
+            if (fresh && Date.now() - stableSince >= job.options.stableMs) {
+              const assigned = blocks.map(block => ({...block, sourceKind: "student", questionNumber: item.questionNumber, questionTitle: item.questionNumber ? item.questionTitle : "", association: item.questionNumber ? "按本题“查看源码”入口逐题采集" : "入口未能可靠识别题号，请老师核对", collectedAt: new Date().toISOString()}));
+              job.previousSignature = key;
+              return {status: assigned.every(block => block.complete) ? "success" : "partial", reason: assigned.every(block => block.complete) ? "已取得源码文本，请核对" : "仅取得部分代码，请核对完整性", blocks: assigned};
+            }
+          }
+        }
+        await sleep(doc, job.options.pollMs);
+      }
+      return {status: "failed", reason: candidate && !fresh ? "弹窗可能沿用上一题内容，未归入本题；请手动核对" : "等待源码加载超时，未取得可确认的本题代码"};
+    }
+  }
+  async function run(doc, job) {
+    try {
+      for (const item of job.items) {
+        check(doc, job);
+        item.status = "reading"; job.message = `正在读取 ${item.questionTitle}`;
+        const outcome = await captureOne(doc, job, item);
+        Object.assign(item, {status: outcome.status, reason: outcome.reason});
+        if (outcome.blocks) job.blocks.push(...outcome.blocks);
+        if (!await closeOwned(doc, job, job.ownedDialog)) throw new Error("未找到可靠的关闭按钮，已保留当前窗口并停止后续读取");
+        job.ownedDialog = null;
+        await sleep(doc, job.options.betweenMs);
+      }
+      job.status = job.items.some(item => item.status !== "success") ? "partial" : "complete";
+      job.message = job.items.length ? "逐题读取完成，请核对结果后导出" : "未找到当前页面已加载的“查看源码”入口";
+    } catch (error) {
+      job.status = job.cancelled ? "stopped" : "interrupted"; job.message = error.message || String(error);
+      for (const item of job.items) if (item.status === "reading") { item.status = job.cancelled ? "stopped" : "failed"; item.reason = job.message; }
+      // Only the window opened by this run can be closed; never touch other dialogs.
+      if (job.ownedDialog && doc.location.href === job.url) await closeOwned(doc, job, job.ownedDialog);
+    } finally {
+      for (const item of job.items) if (item.status === "pending") { item.status = "not-read"; item.reason = "本次未读取"; }
+      job.snapshot.detail.sourceCodeBlocks = job.blocks;
+      const summary = {status: job.status, message: job.message, startedAt: new Date(job.startedAt).toISOString(), finishedAt: new Date().toISOString(), total: job.items.length, discovered: job.discovered, success: job.items.filter(item => item.status === "success").length, partial: job.items.filter(item => item.status === "partial").length, items: job.items.map(({questionNumber, questionTitle, status, reason}) => ({questionNumber, questionTitle, status, reason}))};
+      job.snapshot.detail.sourceCollection = summary;
+      job.snapshot.detail.warnings = job.snapshot.detail.warnings.filter(warning => !/本次未取得已打开弹窗的学生源码|源码弹窗等需手动打开/.test(warning));
+      job.snapshot.detail.warnings.push(`自动源码采集：发现 ${job.discovered} 个入口，本次处理 ${job.items.length} 个，成功 ${summary.success} 个、部分 ${summary.partial} 个。未读取或失败项见逐题结果，不能认定源码已齐全。`);
+      if (job.discovered > job.items.length) job.snapshot.detail.warnings.push("当前页超过50个源码入口，本次只处理前50个，请核对未处理范围。");
+      job.running = false;
+    }
+  }
+  function start(doc, options = {}) {
+    const previous = doc.defaultView[KEY];
+    if (previous?.running && previous.url === doc.location.href) return view(doc);
+    if (dialogs(doc).length) throw new Error("请先关闭当前页面已有的弹窗，再开始逐题读取源码");
+    const detail = read(doc);
+    if (!detail.detected || !detail.metadata?.studentName) throw new Error("请在单个学生的作业详情页使用逐题读取，并确认页面显示学生姓名");
+    const discovered = detail.sourceTargets?.length || 0;
+    const settings = {pollMs: 200, stableMs: 1000, loadTimeoutMs: 12000, closeTimeoutMs: 2500, betweenMs: 400, ...options};
+    const job = {id: String(Date.now()) + "-" + Math.random().toString(36).slice(2), startedAt: Date.now(), url: doc.location.href, identity: identity(detail), running: true, cancelled: false, status: "running", message: "开始逐题读取源码", options: settings, discovered, items: (detail.sourceTargets || []).slice(0, 50).map(target => ({...target, status: "pending", reason: ""})), blocks: [], previousSignature: "", ownedDialog: null, snapshot: {...Tables.extractDocument(doc), detail}};
+    doc.defaultView[KEY] = job;
+    job.promise = Promise.resolve().then(() => run(doc, job));
+    return view(doc);
+  }
+  function stop(doc) { const job = doc.defaultView[KEY]; if (job?.running) { job.cancelled = true; job.message = "正在停止，已读取内容会保留"; } return view(doc); }
+  async function wait(doc) { await doc.defaultView[KEY]?.promise; return view(doc); }
+  return {start, status: view, stop, wait};
+});

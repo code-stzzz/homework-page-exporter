@@ -21,6 +21,7 @@
     <div class="hero-actions">
       <button id="scan" class="primary">读取当前作业页面 <span aria-hidden="true">↗</span></button>
       <button id="autoSource" class="primary">逐题读取全部源码</button>
+      <button id="openManual" class="secondary">手动补充源码（独立窗口）</button>
       <button id="openLibrary" class="secondary">采集档案</button>
       <span class="local"><span aria-hidden="true">●</span> 点击才读取 · 本地生成</span>
     </div>
@@ -83,9 +84,22 @@
         <div id="detailWarnings" class="warnings"></div>
         <ol id="detailQuestions" class="detail-list"></ol>
         <div id="sourceCodePanel" hidden>
-          <h2>弹窗源码</h2><p class="scope-note">请先在网页点“查看源码”，保持弹窗打开后读取。下方逐段核对来源及所属题目。</p>
+          <h2>学生源码与补充代码</h2><p class="scope-note">逐段核对来源及所属题目。参考答案不能当作学生提交代码。</p>
           <div id="sourceCodeList"></div>
         </div>
+        <section id="manualPanel" class="source-code-card">
+          <h2>手动粘贴源码</h2>
+          <p>可在独立窗口操作：选题 → 打开本题源码 → 在网页复制 → 回来粘贴。切换窗口不会关闭工作台；关闭前请保存到采集档案或下载。</p>
+          <div class="fields two">
+            <label>所属题目<select id="manualQuestion"></select></label>
+            <label>代码来源<select id="manualKind"><option value="student">学生提交源码</option><option value="reference">答案解析／参考代码</option><option value="unknown">来源待核对</option></select></label>
+          </div>
+          <button id="openQuestionSource" class="secondary">打开所选题源码</button>
+          <label class="scope-label">粘贴代码<textarea id="manualCode" spellcheck="false" placeholder="请从学生的源码弹窗复制后，按 Ctrl+V 粘贴到这里。"></textarea></label>
+          <div class="fields two"><label>代码语言<select id="manualLanguage"><option value="cpp">C++</option><option value="python">Python</option><option value="">纯文本／其他</option></select></label><label class="confirm"><input id="manualComplete" type="checkbox">我已核对这是完整代码</label></div>
+          <div class="download-actions"><button id="addManualSource" class="primary">添加本题源码</button><button id="cancelManualEdit" class="secondary" hidden>取消编辑</button></div>
+          <p id="manualStatus" class="scope-note" role="status" aria-live="polite">添加后会进入下方 Markdown 和 JSON；保存归档后也会进入班级汇总。相同题目、相同来源已有代码时会替换。</p>
+        </section>
         <p class="scope-note">首次与最新结果分别保留，具体答题情况、答案、解析与老师点评见下方 Markdown 全文。</p>
       </section>
 

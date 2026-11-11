@@ -68,12 +68,12 @@ test("未刷新的旧弹窗超时保留失败记录，不重复填上一题源�
   }));
   const api = dom.window.HomeworkAutoSources; api.start(dom.window.document, {...options, loadTimeoutMs: 150});
   const state = await api.wait(dom.window.document);
-  assert.equal(state.status, "partial"); assert.equal(state.snapshot.detail.sourceCodeBlocks.length, 1);
+  assert.equal(state.status, "needs-manual"); assert.equal(state.snapshot.detail.sourceCodeBlocks.length, 1);
   assert.equal(state.items[1].status, "failed"); assert.match(state.items[1].reason, /上一题/);
   dom.window.close();
 });
 
-test("加载占位与loading遮罩不会作为源码导出；失败后可继续后续题", async () => {
+test("加载占位不会作为源码导出；失败后保留弹窗以便复制，后续题目待手动补充", async () => {
   const dom = page(3);
   [...dom.window.document.querySelectorAll("a")].forEach((link, i) => link.addEventListener("click", event => {
     event.preventDefault(); const dialog = modal(dom, "加载中...");
@@ -84,8 +84,11 @@ test("加载占位与loading遮罩不会作为源码导出；失败后可继续�
   }));
   const api = dom.window.HomeworkAutoSources; api.start(dom.window.document, {...options, loadTimeoutMs: 200});
   const state = await api.wait(dom.window.document);
-  assert.equal(state.snapshot.detail.sourceCodeBlocks.length, 2);
-  assert.equal(state.items[1].status, "failed"); assert.equal(state.items[2].status, "success");
+  assert.equal(state.snapshot.detail.sourceCodeBlocks.length, 1);
+  assert.equal(state.status, "needs-manual");
+  assert.equal(state.items[1].status, "failed"); assert.equal(state.items[2].status, "not-read");
+  assert.equal(dom.window.document.querySelectorAll("[role=dialog]").length, 1);
+  assert.match(state.message, /手动补充源码/);
   assert.doesNotMatch(JSON.stringify(state.snapshot.detail.sourceCodeBlocks), /加载中/);
   dom.window.close();
 });
@@ -103,7 +106,7 @@ test("停止后保留已读取源码，未处理题目明确列出，关闭的�
   const state = await api.wait(dom.window.document);
   assert.equal(state.status, "stopped"); assert.equal(state.snapshot.detail.sourceCodeBlocks.length, 1);
   assert.equal(state.items[2].status, "not-read"); assert.match(md(state), /未读取/);
-  assert.equal(dom.window.document.querySelectorAll("[role=dialog]").length, 0);
+  assert.equal(dom.window.document.querySelectorAll("[role=dialog]").length, 1);
   dom.window.close();
 });
 
@@ -156,5 +159,29 @@ test("没有明确学生的班级页面不启动逐题点击", () => {
   const dom = page(1);
   dom.window.document.querySelector("main p").remove();
   assert.throws(() => dom.window.HomeworkAutoSources.start(dom.window.document, options), /单个学生/);
+  dom.window.close();
+});
+
+test("手动工作台按题号只打开指定入口，保留源码供复制，并要求先关闭旧弹窗", () => {
+  const dom = page(2); let opened = 0;
+  dom.window.document.querySelectorAll("a")[1].addEventListener("click", event => {event.preventDefault();opened++;modal(dom, "int selected_six = 6;");});
+  const doc = dom.window.document; const api = dom.window.HomeworkAutoSources;
+  const metadata = dom.window.HomeworkDetails.extractDocument(doc).metadata;
+  const request = {url: doc.location.href, metadata, questionNumber: 6};
+  assert.equal(api.open(doc, request).questionNumber, 6); assert.equal(opened, 1);
+  assert.match(doc.querySelector("[role=dialog] pre").textContent, /selected_six/);
+  assert.throws(() => api.open(doc, request), /先复制并关闭/); assert.equal(opened, 1);
+  dom.window.close();
+});
+
+test("手动打开源码同样拒绝学生变化、页面变化和会跳转或提交的入口", () => {
+  const dom = page(1); const doc = dom.window.document; const api = dom.window.HomeworkAutoSources;
+  const metadata = dom.window.HomeworkDetails.extractDocument(doc).metadata;
+  const request = {url: doc.location.href, metadata, questionNumber: 5};
+  assert.throws(() => api.open(doc, {...request, metadata: {...metadata, studentName: "其他学生"}}), /学生或课次/);
+  assert.throws(() => api.open(doc, {...request, url: "https://school.example/other"}), /作业页已切换/);
+  doc.querySelector("a").href = "https://school.example/other";
+  assert.throws(() => api.open(doc, request), /跳转新页面/);
+  assert.equal(doc.querySelector("[role=dialog]"), null);
   dom.window.close();
 });

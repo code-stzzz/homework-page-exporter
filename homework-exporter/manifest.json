@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "作业页面导出",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "手动提取作业详情与班级表格，按日期、班级保存和汇总，支持每30天清理过期档案。全部在本地处理。",
   "permissions": ["activeTab", "scripting", "downloads", "storage", "alarms"],
   "background": {"service_worker": "background.js"},

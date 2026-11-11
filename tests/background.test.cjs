@@ -65,3 +65,10 @@ test("超过档案容量时明确失败，已有记录不会被挤掉或静默�
   assert.equal(result.ok, false); assert.match(result.error, /容量/);
   assert.equal((await service.send("list")).state.records.length, 1);
 });
+
+test("独立手动窗口可归档，伪装的网页路径和其他扩展仍不能访问", async () => {
+  const service = worker();
+  const saved = await service.send("save", {report: report("手动补充"), classification: {lessonDate: "2026-11-10"}}, {id: "test", url: "chrome-extension://test/popup.html#manual=fixture"});
+  assert.equal(saved.ok, true);
+  for (const sender of [{id: "test", url: "https://school.example/popup.html#manual=fixture"}, {id: "other", url: "chrome-extension://test/popup.html#manual=fixture"}]) assert.equal((await service.send("list", {}, sender)).ok, false);
+});

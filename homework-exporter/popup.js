@@ -11,6 +11,14 @@ let currentMode = "table";
 let isDemo = false;
 let autoPollTimer = null;
 let autoPollVersion = 0;
+let manualContext = null;
+let editingSource = null;
+async function sourceTab() {
+  if (!manualContext) return (await chrome.tabs.query({active: true, currentWindow: true}))[0];
+  const tab = await chrome.tabs.get(manualContext.sourceTabId);
+  if (tab?.url !== manualContext.sourceUrl) throw new Error("原作业网页已关闭或切换，请回到当前学生页面重新打开手动补充窗口。");
+  return tab;
+}
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -107,6 +115,8 @@ function updatePreview() {
 }
 function showSnapshot(value, demo = false) {
   snapshot = value;
+  editingSource = null;
+  $("manualCode").value = ""; $("manualComplete").checked = false; $("manualQuestion").value = ""; $("manualKind").value = "student";
   isDemo = demo;
   snapshot.tables ||= [];
   currentMode = $("mode").value === "auto" ? (snapshot.detail?.detected || (!snapshot.tables.length && snapshot.detail?.bodyMarkdown) ? "detail" : "table") : $("mode").value;
@@ -164,7 +174,7 @@ function renderDetail() {
   for (const [index, block] of sources.entries()) {
     const card = element("section", undefined, "source-code-card");
     card.append(element("strong", `代码 ${index + 1} · ${block.dialogTitle || "源码窗口"}`));
-    card.append(element("p", `${block.method || "页面文本"} · ${block.complete ? "已读取完整文本值，请对照核对" : "可能仅有部分代码，需核对完整性"}`));
+    card.append(element("p", `${block.method || "页面文本"} · ${block.complete ? (block.manual ? "老师已核对完整" : "已读取完整文本值，请对照核对") : "可能仅有部分代码，需核对完整性"}`));
     const fields = element("div", undefined, "fields two");
     const questionLabel = element("label", "所属题目"); const questionSelect = element("select");
     questionSelect.setAttribute("aria-label", `代码${index + 1}所属题目`);
@@ -182,8 +192,94 @@ function renderDetail() {
     kindSelect.addEventListener("change", () => { block.sourceKind = kindSelect.value; updatePreview(); });
     kindLabel.append(kindSelect); fields.append(questionLabel, kindLabel); card.append(fields);
     const preview = element("textarea"); preview.readOnly = true; preview.spellcheck = false; preview.value = block.text; preview.setAttribute("aria-label", `代码${index + 1}预览`);
-    card.append(preview); $("sourceCodeList").append(card);
+    card.append(preview);
+    const actions = element("div", undefined, "download-actions");
+    const edit = element("button", "编辑／重新粘贴", "secondary");
+    edit.addEventListener("click", () => {
+      editingSource = block;
+      $("manualQuestion").value = String(block.questionNumber || "");
+      $("manualKind").value = block.sourceKind || "unknown";
+      $("manualLanguage").value = ["cpp", "python", ""].includes(block.language) ? block.language : "";
+      $("manualCode").value = block.text; $("manualComplete").checked = false;
+      updateManualAction(); $("manualCode").focus();
+    });
+    const remove = element("button", "移除这段代码", "secondary");
+    remove.addEventListener("click", () => {
+      detail.sourceCodeBlocks = sources.filter(value => value !== block);
+      if (editingSource === block) resetManualForm();
+      renderDetail(); updatePreview(); $("manualStatus").textContent = "已移除这段代码，请重新核对后保存或导出。";
+    });
+    actions.append(edit, remove); card.append(actions); $("sourceCodeList").append(card);
   }
+  const selected = $("manualQuestion").value;
+  fillSelect($("manualQuestion"), [{value: "", label: "请选择所属题目"}, ...detail.questions.map(q => ({value: q.number, label: `第${q.number}题 · ${q.title}`}))], selected);
+  if (!$("manualQuestion").value) $("manualQuestion").value = "";
+  updateManualAction();
+}
+function updateManualAction() {
+  const exists = snapshot?.detail?.sourceCodeBlocks?.some(block => String(block.questionNumber) === $("manualQuestion").value && block.sourceKind === $("manualKind").value);
+  $("addManualSource").textContent = editingSource ? "保存修改（替换本题同来源代码）" : exists ? "替换本题已有的同来源代码" : "添加本题源码";
+  $("cancelManualEdit").hidden = !editingSource;
+}
+function resetManualForm() {
+  editingSource = null; $("manualCode").value = ""; $("manualComplete").checked = false; updateManualAction();
+}
+function addManualSource() {
+  try {
+    if (busy || currentMode !== "detail" || !snapshot?.detail) throw new Error("请先读取单个学生的作业详情。");
+    const question = snapshot.detail.questions.find(q => String(q.number) === $("manualQuestion").value);
+    if (!question) throw new Error("请选择代码所属题目。");
+    const code = $("manualCode").value.replace(/\r\n?/g, "\n");
+    if (!code.trim()) throw new Error("请先粘贴从源码弹窗复制的代码。");
+    if (code.length > 500000) throw new Error("单段代码超过500000字符，请核对粘贴内容；尚未修改原代码。");
+    const kind = $("manualKind").value;
+    const sources = snapshot.detail.sourceCodeBlocks || [];
+    const replaced = sources.filter(block => block === editingSource || (block.questionNumber === question.number && block.sourceKind === kind));
+    const block = {text: code, language: $("manualLanguage").value, sourceKind: kind, questionNumber: question.number, questionTitle: question.title, dialogTitle: "老师手动补充", method: "老师从源码弹窗手动复制粘贴", manual: true, complete: $("manualComplete").checked, association: "老师在插件中手动选择题目并粘贴", collectedAt: new Date().toISOString()};
+    snapshot.detail.sourceCodeBlocks = [...sources.filter(value => !replaced.includes(value)), block];
+    resetManualForm(); renderDetail(); updatePreview();
+    $("manualStatus").textContent = `已${replaced.length ? "替换" : "添加"}第${question.number}题代码，已进入 Markdown／JSON 预览。请核对后保存到采集档案或下载。`;
+  } catch (error) { $("manualStatus").textContent = error.message || String(error); }
+}
+async function openQuestionSource() {
+  try {
+    if (busy || isDemo || !snapshot?.detail) throw new Error("请先读取真实学生的作业详情。");
+    const question = snapshot.detail.questions.find(q => String(q.number) === $("manualQuestion").value);
+    if (!question) throw new Error("请先选择所属题目。");
+    const tab = await sourceTab();
+    await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", files: ["detail-extractor.js", "editor-reader.js", "extractor.js", "auto-source.js"]});
+    const results = await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", args: [{url: manualContext?.sourceUrl || tab.url, metadata: snapshot.detail.metadata, questionNumber: question.number}], func: request => globalThis.HomeworkAutoSources.open(document, request)});
+    if (!results[0]?.result) throw new Error("网页未返回打开结果，请在原网页手动点击“查看源码”。");
+    await chrome.tabs.update(tab.id, {active: true});
+    if (chrome.windows?.update && tab.windowId !== undefined) await chrome.windows.update(tab.windowId, {focused: true});
+    $("manualStatus").textContent = `已打开第${question.number}题入口。请等学生代码加载后复制，返回本窗口粘贴；下题前先关闭网页源码弹窗。`;
+  } catch (error) { $("manualStatus").textContent = error.message || String(error); }
+}
+async function openManual() {
+  if (busy) return;
+  try {
+    if (!globalThis.chrome?.storage?.session || !chrome.windows?.create) throw new Error("请在 Edge 中使用已安装的新版插件。");
+    if (!snapshot || currentMode !== "detail") { $("mode").value = "detail"; await scan(); }
+    if (!snapshot || currentMode !== "detail" || isDemo) throw new Error("请先在真实学生的作业详情页读取，再打开手动补充窗口。");
+    const tab = await sourceTab();
+    const key = "manualSource-" + crypto.randomUUID();
+    await chrome.storage.session.set({[key]: {sourceTabId: tab.id, sourceUrl: tab.url, snapshot, values: options()}});
+    try { await chrome.windows.create({url: chrome.runtime.getURL("popup.html") + "#manual=" + key, type: "popup", width: 920, height: 900}); }
+    catch (error) { await chrome.storage.session.remove(key); throw error; }
+  } catch (error) { notice(error.message || String(error), "error"); }
+}
+async function initialize() {
+  if (!location.hash.startsWith("#manual=")) { await restoreAuto(); return; }
+  document.body.classList.add("manual-workbench"); document.title = "手动补充学生源码";
+  try {
+    const key = location.hash.slice(8);
+    const data = (await chrome.storage.session.get(key))[key];
+    if (!data?.snapshot?.detail || !data.sourceTabId) throw new Error("手动窗口的临时采集已失效，请从作业网页重新打开插件中的“手动补充源码”。");
+    manualContext = data; $("mode").value = "detail"; showSnapshot(data.snapshot);
+    for (const id of ["className", "lessonName", "scope", "studentName", "lessonTime", "submittedAt", "lessonDate"]) if (data.values?.[id] !== undefined) $(id).value = data.values[id];
+    updatePreview(); await chrome.storage.session.remove(key);
+    notice("这是独立的源码补充窗口。切换到网页复制不会关闭它；请核对学生姓名，逐题添加后保存或下载。", "success");
+  } catch (error) { notice(error.message || String(error), "error"); }
 }
 async function scan() {
   if (busy) return;
@@ -191,7 +287,7 @@ async function scan() {
   clearSnapshot(); notice("正在读取当前页面已加载的作业详情和表格…");
   try {
     if (!globalThis.chrome?.scripting) throw new Error("请先把插件加载到 Edge，再从浏览器工具栏点击插件图标。直接打开 popup.html 无法读取其他网页。");
-    const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
+    const tab = await sourceTab();
     if (!tab?.id || !/^https?:\/\//i.test(tab.url || "")) throw new Error("请切换到已登录的作业网站（http/https页面），再点击插件。浏览器设置、新标签页、PDF和本地文件不属于本版读取范围。");
     if (/\/(?:user\/)?login(?:\/|$|\?)/i.test(new URL(tab.url).pathname)) throw new Error("当前是登录页面，请先在 Edge 正常登录并打开作业详情，再读取。");
     await chrome.scripting.executeScript({target: {tabId: tab.id}, files: ["detail-extractor.js", "extractor.js"]});
@@ -210,7 +306,7 @@ async function scan() {
 }
 function autoControls(running) {
   busy = running;
-  for (const id of ["scan", "autoSource", "demo", "demoDetail", "mode"]) $(id).disabled = running;
+  for (const id of ["scan", "autoSource", "openManual", "demo", "demoDetail", "mode", "addManualSource", "openQuestionSource"]) $(id).disabled = running;
   $("stopAuto").disabled = !running;
 }
 function showAutoProgress(state) {
@@ -323,6 +419,13 @@ async function openLibrary() {
 
 $("scan").addEventListener("click", scan);
 $("autoSource").addEventListener("click", startAuto);
+$("openManual").addEventListener("click", openManual);
+$("addManualSource").addEventListener("click", addManualSource);
+$("openQuestionSource").addEventListener("click", openQuestionSource);
+$("cancelManualEdit").addEventListener("click", resetManualForm);
+$("manualQuestion").addEventListener("change", () => { $("manualComplete").checked = false; updateManualAction(); });
+$("manualKind").addEventListener("change", updateManualAction);
+$("manualCode").addEventListener("input", () => { $("manualComplete").checked = false; });
 $("stopAuto").addEventListener("click", stopAuto);
 $("demo").addEventListener("click", () => { $("mode").value = "auto"; showSnapshot(demoSnapshot(), true); });
 $("demoDetail").addEventListener("click", () => { $("mode").value = "auto"; showSnapshot(detailDemoSnapshot(), true); });
@@ -336,4 +439,4 @@ $("saveArchive").addEventListener("click", saveArchive);
 $("openLibrary").addEventListener("click", openLibrary);
 $("downloadMd").addEventListener("click", () => download("md"));
 $("downloadJson").addEventListener("click", () => download("json"));
-restoreAuto();
+initialize();

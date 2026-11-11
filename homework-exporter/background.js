@@ -56,7 +56,7 @@ async function handle(message) {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.type !== "homework-archive") return false;
   const base = chrome.runtime.getURL("");
-  if (sender.id !== chrome.runtime.id || !["popup.html", "library.html"].some(page => sender.url === base + page)) { reply({ok: false, error: "仅插件自身页面可访问采集档案。"}); return false; }
+  if (sender.id !== chrome.runtime.id || !["popup.html", "library.html"].some(page => sender.url?.split("#")[0] === base + page)) { reply({ok: false, error: "仅插件自身页面可访问采集档案。"}); return false; }
   serialize(() => handle(message)).then(reply, error => reply({ok: false, error: error.message || String(error)}));
   return true;
 });

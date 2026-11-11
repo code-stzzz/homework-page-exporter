@@ -46,21 +46,40 @@
     while (Date.now() < end && dialog.isConnected && visible(dialog)) await sleep(doc, job.options.pollMs);
     return !dialog.isConnected || !visible(dialog);
   }
+  function sourceLink(doc, item) {
+    const link = doc.querySelector(item.path);
+    if (!link?.isConnected || !visible(link) || flat(link.textContent) !== "查看源码") return {error: "本题源码入口已变化，请重新采集当前页面"};
+    const actionable = link.closest("a,button") || link;
+    if (actionable.disabled || actionable.getAttribute("aria-disabled") === "true" || actionable.matches(".disabled,.is-disabled") || doc.defaultView.getComputedStyle(actionable).pointerEvents === "none") return {error: "源码入口不可用"};
+    if (actionable.tagName === "BUTTON" && actionable.form && actionable.type !== "button") return {error: "入口可能提交表单，未自动点击"};
+    if (actionable.tagName === "A") {
+      const href = (actionable.getAttribute("href") || "").trim();
+      if ((href && !/^(#|javascript:\s*(?:;|void\s*\(\s*0\s*\)\s*;?)?$)/i.test(href)) || actionable.target === "_blank") return {error: "源码入口会跳转新页面，未自动打开"};
+    }
+    return {link};
+  }
+  function open(doc, request) {
+    if (doc.location.href !== request.url) throw new Error("作业页已切换，请为当前学生重新打开手动补充窗口");
+    if (doc.defaultView[KEY]?.running) throw new Error("请先停止逐题读取，再手动打开源码");
+    const current = read(doc);
+    if (identity(current) !== JSON.stringify(request.metadata || {})) throw new Error("学生或课次信息已变化，请重新采集，防止源码归错学生");
+    if (dialogs(doc).length) throw new Error("请先复制并关闭网页已有的源码弹窗，再打开下一题");
+    const targets = current.sourceTargets.filter(target => String(target.questionNumber) === String(request.questionNumber));
+    if (targets.length !== 1) throw new Error("本题没有唯一可识别的源码入口，请在网页手动点击“查看源码”");
+    const result = sourceLink(doc, targets[0]);
+    if (result.error) throw new Error(result.error);
+    result.link.click();
+    return {questionNumber: targets[0].questionNumber, questionTitle: targets[0].questionTitle};
+  }
   async function captureOne(doc, job, item) {
     check(doc, job);
     if (dialogs(doc).length) throw new Error("出现了其他弹窗，已停止；请先关闭弹窗再重新读取");
     const current = read(doc);
     if (identity(current) !== job.identity) throw new Error("学生或课次信息变化，已停止，防止源码归错学生");
     const freshTarget = current.sourceTargets.find(target => target.path === item.path && target.questionNumber === item.questionNumber && target.questionTitle === item.questionTitle);
-    const link = freshTarget && doc.querySelector(item.path);
-    if (!link?.isConnected || !visible(link) || flat(link.textContent) !== "查看源码") throw new Error("本题源码入口已变化，请重新采集当前页面");
-    const actionable = link.closest("a,button") || link;
-    if (actionable.disabled || actionable.getAttribute("aria-disabled") === "true" || actionable.matches(".disabled,.is-disabled") || doc.defaultView.getComputedStyle(actionable).pointerEvents === "none") return {status: "failed", reason: "源码入口不可用"};
-    if (actionable.tagName === "BUTTON" && actionable.form && actionable.type !== "button") return {status: "failed", reason: "入口可能提交表单，未自动点击"};
-    if (actionable.tagName === "A") {
-      const href = (actionable.getAttribute("href") || "").trim();
-      if ((href && !/^(#|javascript:\s*(?:;|void\s*\(\s*0\s*\)\s*;?)?$)/i.test(href)) || actionable.target === "_blank") return {status: "failed", reason: "源码入口会跳转新页面，未自动打开"};
-    }
+    if (!freshTarget) throw new Error("本题源码入口已变化，请重新采集当前页面");
+    const {link, error} = sourceLink(doc, item);
+    if (error) return {status: "failed", reason: error};
     const before = new Map(dialogs(doc, false).map(dialog => [dialog, rawCode(dialog)]));
     let active = null, candidate = null, stableText = "", stableSince = 0, emptySeen = false, fresh = false;
     {
@@ -105,6 +124,11 @@
         const outcome = await captureOne(doc, job, item);
         Object.assign(item, {status: outcome.status, reason: outcome.reason});
         if (outcome.blocks) job.blocks.push(...outcome.blocks);
+        if (outcome.status !== "success" && job.ownedDialog?.isConnected && visible(job.ownedDialog)) {
+          job.status = "needs-manual";
+          job.message = `${item.questionTitle} 未能完整读取，已保留源码弹窗；请打开“手动补充源码”复制粘贴，后续题目可在工作台逐题打开`;
+          return;
+        }
         if (!await closeOwned(doc, job, job.ownedDialog)) throw new Error("未找到可靠的关闭按钮，已保留当前窗口并停止后续读取");
         job.ownedDialog = null;
         await sleep(doc, job.options.betweenMs);
@@ -114,8 +138,7 @@
     } catch (error) {
       job.status = job.cancelled ? "stopped" : "interrupted"; job.message = error.message || String(error);
       for (const item of job.items) if (item.status === "reading") { item.status = job.cancelled ? "stopped" : "failed"; item.reason = job.message; }
-      // Only the window opened by this run can be closed; never touch other dialogs.
-      if (job.ownedDialog && doc.location.href === job.url) await closeOwned(doc, job, job.ownedDialog);
+      // Leave the source window available for copying when stopped or interrupted.
     } finally {
       for (const item of job.items) if (item.status === "pending") { item.status = "not-read"; item.reason = "本次未读取"; }
       job.snapshot.detail.sourceCodeBlocks = job.blocks;
@@ -142,5 +165,5 @@
   }
   function stop(doc) { const job = doc.defaultView[KEY]; if (job?.running) { job.cancelled = true; job.message = "正在停止，已读取内容会保留"; } return view(doc); }
   async function wait(doc) { await doc.defaultView[KEY]?.promise; return view(doc); }
-  return {start, status: view, stop, wait};
+  return {start, status: view, stop, wait, open};
 });

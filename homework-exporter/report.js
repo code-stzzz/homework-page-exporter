@@ -72,7 +72,7 @@
       if (collection.startedAt && collection.finishedAt) lines.splice(lines.length - 3, 0, `- 源码读取开始：${new Date(collection.startedAt).toLocaleString("zh-CN", {timeZone: "Asia/Shanghai", hour12: false})}（北京时间）`, `- 源码读取结束：${new Date(collection.finishedAt).toLocaleString("zh-CN", {timeZone: "Asia/Shanghai", hour12: false})}（北京时间）`);
       const status = {success: "已读取", partial: "部分代码", failed: "失败", stopped: "已停止", "not-read": "未读取"};
       for (const item of collection.items || []) lines.push(`| ${md(item.questionTitle)} | ${status[item.status] || "待核对"} | ${md(item.reason)} |`);
-      lines.push("", "> 失败或未读取项不代表学生未提交；参考答案不会作为学生源码补齐。", "");
+      lines.push("", "> 此表保留自动读取时的结果，老师手动补充的代码见后文。失败或未读取项不代表学生未提交；参考答案不会作为学生源码补齐。", "");
     }
     lines.push("", "## 页面内容", "", report.bodyMarkdown, "");
     if (report.sourceCodeBlocks?.length) {
@@ -83,7 +83,7 @@
         const code = String(block.text || "");
         const fence = "`".repeat(Math.max(3, ...(code.match(/`+/g) || []).map(run => run.length + 1)));
         const language = /^[\w+#-]*$/.test(block.language || "") ? block.language || "" : "";
-        lines.push(`### ${md(question)} · ${kind} ${index + 1}`, "", `- 弹窗标题：${md(block.dialogTitle)}`, `- 读取方式：${md(block.method)}`, `- 完整性：${block.complete ? "已取得文本容器或编辑器的完整值，仍请对照原页面核对" : "可能只有当前显示的部分代码，尚未确认完整"}`, `- 题目对应依据：${md(block.association || "待核对")}`, "", fence + language, code, fence, "");
+        lines.push(`### ${md(question)} · ${kind} ${index + 1}`, "", `- 弹窗标题：${md(block.dialogTitle)}`, `- 读取方式：${md(block.method)}`, `- 完整性：${block.manual ? (block.complete ? "老师已核对所粘贴代码完整" : "老师手动粘贴，尚未确认完整") : (block.complete ? "已取得文本容器或编辑器的完整值，仍请对照原页面核对" : "可能只有当前显示的部分代码，尚未确认完整")}`, ...(block.manual && block.collectedAt ? [`- 手动补充时间：${md(block.collectedAt)}`] : []), `- 题目对应依据：${md(block.association || "待核对")}`, "", fence + language, code, fence, "");
       }
     }
     return lines.join("\n");

@@ -13,6 +13,17 @@ let autoPollTimer = null;
 let autoPollVersion = 0;
 let manualContext = null;
 let editingSource = null;
+const watchedAutoJobs = new Set();
+let activeAutoJob = null;
+async function registerAuto(state, tabId, force = false) {
+  if (!globalThis.chrome?.runtime?.sendMessage || (!state.running && !state.pendingManual)) return;
+  if (!force && watchedAutoJobs.has(state.id)) return;
+  try {
+    const result = await chrome.runtime.sendMessage({type: "homework-source-recovery", action: force ? "open" : "watch", tabId, jobId: state.id});
+    if (!result?.ok) throw new Error(result?.error || "补充窗口未返回结果");
+    watchedAutoJobs.add(state.id);
+  } catch (error) { notice(`手动窗口未打开：${error.message}。可点失败题目旁的“手动补充本题”重试。`, "error"); }
+}
 async function sourceTab() {
   if (!manualContext) return (await chrome.tabs.query({active: true, currentWindow: true}))[0];
   const tab = await chrome.tabs.get(manualContext.sourceTabId);
@@ -313,15 +324,29 @@ function showAutoProgress(state) {
   $("autoProgress").hidden = false;
   $("autoMessage").textContent = `${state.message}（已处理 ${state.processed}/${state.total}，取得 ${state.collected} 段代码）`;
   $("autoItems").replaceChildren();
-  const labels = {pending: "等待", reading: "读取中", success: "已读取", partial: "部分代码", failed: "失败", stopped: "已停止", "not-read": "未读取"};
-  for (const item of state.items || []) $("autoItems").append(element("li", `${item.questionTitle}：${labels[item.status] || item.status}${item.reason ? " · " + item.reason : ""}`));
+  const labels = {pending: "等待", reading: "读取中", success: "已读取", partial: "部分代码", manual: "已手动补充", skipped: "已跳过", failed: "失败", stopped: "已停止", "not-read": "未读取"};
+  for (const item of state.items || []) {
+    const row = element("li", `${item.questionTitle}：${labels[item.status] || item.status}${item.reason ? " · " + item.reason : ""}`);
+    if (state.pendingManual?.itemId === item.itemId) {
+      const button = element("button", "手动补充本题", "secondary recovery-button");
+      button.addEventListener("click", () => { if (activeAutoJob) registerAuto(state, activeAutoJob.tabId, true); });
+      row.append(button);
+    }
+    $("autoItems").append(row);
+  }
 }
 async function getAutoState(tabId) {
-  const results = await chrome.scripting.executeScript({target: {tabId}, world: "MAIN", func: () => globalThis.HomeworkAutoSources?.status(document) || null});
+  let results = await chrome.scripting.executeScript({target: {tabId}, world: "MAIN", func: () => globalThis.HomeworkAutoSources?.status(document) || null});
+  if (results[0]?.result?.status === "needs-manual" && !results[0].result.pendingManual) {
+    await chrome.scripting.executeScript({target: {tabId}, world: "MAIN", files: ["auto-source.js"]});
+    results = await chrome.scripting.executeScript({target: {tabId}, world: "MAIN", func: () => globalThis.HomeworkAutoSources?.status(document) || null});
+  }
   return results[0]?.result || null;
 }
 function acceptAutoState(state, tabId) {
+  activeAutoJob = {state, tabId};
   showAutoProgress(state); autoControls(state.running);
+  registerAuto(state, tabId);
   if (!state.running) {
     if (state.snapshot) { $("mode").value = "detail"; showSnapshot(state.snapshot); }
     notice(state.message, state.status === "complete" ? "success" : "info");

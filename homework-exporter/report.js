@@ -68,11 +68,11 @@
     }
     if (report.sourceCollection) {
       const collection = report.sourceCollection;
-      lines.push("", "## 自动源码读取结果", "", `- 发现源码入口：${collection.discovered} 个；本次处理范围：${collection.total} 个`, `- 已读取：${collection.success} 个；部分代码：${collection.partial} 个`, `- 运行结果：${md(collection.message)}`, "", "| 题目 | 读取状态 | 说明 |", "| --- | --- | --- |");
+      lines.push("", "## 自动源码读取结果", "", `- 发现源码入口：${collection.discovered} 个；本次处理范围：${collection.total} 个`, `- 自动已读取：${collection.success} 个；部分代码：${collection.partial} 个；手动补充：${collection.manual || 0} 个`, `- 运行结果：${md(collection.message)}`, "", "| 题目 | 读取状态 | 说明 |", "| --- | --- | --- |");
       if (collection.startedAt && collection.finishedAt) lines.splice(lines.length - 3, 0, `- 源码读取开始：${new Date(collection.startedAt).toLocaleString("zh-CN", {timeZone: "Asia/Shanghai", hour12: false})}（北京时间）`, `- 源码读取结束：${new Date(collection.finishedAt).toLocaleString("zh-CN", {timeZone: "Asia/Shanghai", hour12: false})}（北京时间）`);
-      const status = {success: "已读取", partial: "部分代码", failed: "失败", stopped: "已停止", "not-read": "未读取"};
-      for (const item of collection.items || []) lines.push(`| ${md(item.questionTitle)} | ${status[item.status] || "待核对"} | ${md(item.reason)} |`);
-      lines.push("", "> 此表保留自动读取时的结果，老师手动补充的代码见后文。失败或未读取项不代表学生未提交；参考答案不会作为学生源码补齐。", "");
+      const status = {success: "已读取", partial: "部分代码", manual: "已手动补充", skipped: "已跳过", failed: "失败", stopped: "已停止", "not-read": "未读取"};
+      for (const item of collection.items || []) lines.push(`| ${md(item.questionTitle)} | ${status[item.status] || "待核对"} | ${md([item.reason, item.autoReason ? "原自动读取结果：" + item.autoReason : ""].filter(Boolean).join("；"))} |`);
+      lines.push("", "> 此表分别标记自动读取、手动补充与跳过，并保留原自动读取失败原因；老师手动补充的代码见后文。失败或未读取项不代表学生未提交；参考答案不会作为学生源码补齐。", "");
     }
     lines.push("", "## 页面内容", "", report.bodyMarkdown, "");
     if (report.sourceCodeBlocks?.length) {

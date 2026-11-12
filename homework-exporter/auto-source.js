@@ -30,10 +30,16 @@
     if (doc.location.href !== job.url) throw new Error("页面已切换，已停止读取，防止混入其他学生的数据");
   }
   function identity(detail) { return JSON.stringify(detail.metadata || {}); }
+  function pending(job) {
+    if (job.running || job.status !== "needs-manual") return null;
+    const index = job.waitingIndex ?? job.items.findIndex(item => ["failed", "partial"].includes(item.status));
+    const item = job.items[index];
+    return item ? {itemId: String(index), questionNumber: item.questionNumber, questionTitle: item.questionTitle, reason: item.reason} : null;
+  }
   function view(doc) {
     const job = doc.defaultView[KEY];
     if (!job || doc.location.href !== job.url) return null;
-    return {id: job.id, running: job.running, status: job.status, message: job.message, total: job.items.length, discovered: job.discovered, processed: job.items.filter(item => !["pending", "reading", "not-read"].includes(item.status)).length, collected: job.blocks.length, items: job.items.map(({questionNumber, questionTitle, status, reason}) => ({questionNumber, questionTitle, status, reason})), snapshot: job.running ? null : job.snapshot};
+    return {id: job.id, running: job.running, status: job.status, message: job.message, total: job.items.length, discovered: job.discovered, processed: job.items.filter(item => !["pending", "reading", "not-read"].includes(item.status)).length, collected: job.blocks.length, pendingManual: pending(job), items: job.items.map(({questionNumber, questionTitle, status, reason}, index) => ({itemId: String(index), questionNumber, questionTitle, status, reason})), snapshot: job.running ? null : job.snapshot};
   }
   async function closeOwned(doc, job, dialog) {
     if (!dialog || !dialog.isConnected || !visible(dialog) || doc.location.href !== job.url) return true;
@@ -116,39 +122,72 @@
       return {status: "failed", reason: candidate && !fresh ? "弹窗可能沿用上一题内容，未归入本题；请手动核对" : "等待源码加载超时，未取得可确认的本题代码"};
     }
   }
-  async function run(doc, job) {
+  function checkpoint(job) {
+    for (const item of job.items) if (item.status === "pending") { item.status = "not-read"; item.reason = "本次未读取"; }
+    job.snapshot.detail.sourceCodeBlocks = job.blocks;
+    const summary = {status: job.status, message: job.message, startedAt: new Date(job.startedAt).toISOString(), finishedAt: new Date().toISOString(), total: job.items.length, discovered: job.discovered, success: job.items.filter(item => item.status === "success").length, partial: job.items.filter(item => item.status === "partial").length, manual: job.items.filter(item => item.status === "manual").length, items: job.items.map(({questionNumber, questionTitle, status, reason, autoStatus, autoReason}) => ({questionNumber, questionTitle, status, reason, autoStatus, autoReason}))};
+    job.snapshot.detail.sourceCollection = summary;
+    job.snapshot.detail.warnings = job.snapshot.detail.warnings.filter(warning => !/本次未取得已打开弹窗的学生源码|源码弹窗等需手动打开|^自动源码采集：/.test(warning));
+    job.snapshot.detail.warnings.push(`自动源码采集：发现 ${job.discovered} 个入口，本次处理 ${job.items.length} 个，自动成功 ${summary.success} 个、部分 ${summary.partial} 个、手动补充 ${summary.manual} 个。未读取或失败项见逐题结果，不能认定源码已齐全。`);
+    if (job.discovered > job.items.length && !job.snapshot.detail.warnings.includes("当前页超过50个源码入口，本次只处理前50个，请核对未处理范围。")) job.snapshot.detail.warnings.push("当前页超过50个源码入口，本次只处理前50个，请核对未处理范围。");
+  }
+  async function run(doc, job, startIndex = 0) {
     try {
-      for (const item of job.items) {
+      for (const item of job.items.slice(startIndex)) {
         check(doc, job);
         item.status = "reading"; job.message = `正在读取 ${item.questionTitle}`;
         const outcome = await captureOne(doc, job, item);
         Object.assign(item, {status: outcome.status, reason: outcome.reason});
-        if (outcome.blocks) job.blocks.push(...outcome.blocks);
-        if (outcome.status !== "success" && job.ownedDialog?.isConnected && visible(job.ownedDialog)) {
+        if (outcome.blocks) job.blocks.push(...outcome.blocks.map(block => ({...block, collectionItemId: String(job.items.indexOf(item))})));
+        if (outcome.status !== "success") {
+          job.waitingIndex = job.items.indexOf(item);
           job.status = "needs-manual";
-          job.message = `${item.questionTitle} 未能完整读取，已保留源码弹窗；请打开“手动补充源码”复制粘贴，后续题目可在工作台逐题打开`;
+          job.message = `${item.questionTitle} 未能完整读取，已暂停等待手动补充；复制网页源码到补充窗口，保存后继续下一题`;
           return;
         }
         if (!await closeOwned(doc, job, job.ownedDialog)) throw new Error("未找到可靠的关闭按钮，已保留当前窗口并停止后续读取");
         job.ownedDialog = null;
         await sleep(doc, job.options.betweenMs);
       }
-      job.status = job.items.some(item => item.status !== "success") ? "partial" : "complete";
+      job.status = job.items.some(item => !["success", "manual"].includes(item.status)) || job.blocks.some(block => !block.complete) ? "partial" : "complete";
       job.message = job.items.length ? "逐题读取完成，请核对结果后导出" : "未找到当前页面已加载的“查看源码”入口";
     } catch (error) {
       job.status = job.cancelled ? "stopped" : "interrupted"; job.message = error.message || String(error);
       for (const item of job.items) if (item.status === "reading") { item.status = job.cancelled ? "stopped" : "failed"; item.reason = job.message; }
       // Leave the source window available for copying when stopped or interrupted.
     } finally {
-      for (const item of job.items) if (item.status === "pending") { item.status = "not-read"; item.reason = "本次未读取"; }
-      job.snapshot.detail.sourceCodeBlocks = job.blocks;
-      const summary = {status: job.status, message: job.message, startedAt: new Date(job.startedAt).toISOString(), finishedAt: new Date().toISOString(), total: job.items.length, discovered: job.discovered, success: job.items.filter(item => item.status === "success").length, partial: job.items.filter(item => item.status === "partial").length, items: job.items.map(({questionNumber, questionTitle, status, reason}) => ({questionNumber, questionTitle, status, reason}))};
-      job.snapshot.detail.sourceCollection = summary;
-      job.snapshot.detail.warnings = job.snapshot.detail.warnings.filter(warning => !/本次未取得已打开弹窗的学生源码|源码弹窗等需手动打开/.test(warning));
-      job.snapshot.detail.warnings.push(`自动源码采集：发现 ${job.discovered} 个入口，本次处理 ${job.items.length} 个，成功 ${summary.success} 个、部分 ${summary.partial} 个。未读取或失败项见逐题结果，不能认定源码已齐全。`);
-      if (job.discovered > job.items.length) job.snapshot.detail.warnings.push("当前页超过50个源码入口，本次只处理前50个，请核对未处理范围。");
+      checkpoint(job);
       job.running = false;
     }
+  }
+  async function resume(doc, request) {
+    const job = doc.defaultView[KEY];
+    const current = job && pending(job);
+    if (!job || job.id !== request.jobId || !current || current.itemId !== request.itemId) throw new Error("当前题目或任务已变化，请重新打开本题补充窗口");
+    check(doc, job);
+    if (identity(read(doc)) !== job.identity) throw new Error("学生或课次已变化，未保存或继续，防止代码归错学生");
+    const index = Number(current.itemId), item = job.items[index];
+    if (!["paste", "skip"].includes(request.action)) throw new Error("未知的补充操作");
+    const code = String(request.text || "").replace(/\r\n?/g, "\n");
+    if (request.action === "paste" && (!code.trim() || code.length > 500000)) throw new Error(code.trim() ? "单段代码超过500000字符，请核对后再添加" : "请先粘贴当前题目的学生源码");
+    job.running = true; job.status = "running";
+    item.autoStatus ||= item.status; item.autoReason ||= item.reason;
+    if (request.action === "paste") {
+      const block = {text: code, language: "cpp", sourceKind: "student", questionNumber: item.questionNumber, questionTitle: item.questionTitle, dialogTitle: "逐题读取失败后手动补充", method: "老师从本题源码弹窗复制粘贴", manual: true, complete: request.complete === true, association: "当前暂停的源码入口与老师核对", collectionItemId: current.itemId, collectedAt: new Date().toISOString()};
+      job.blocks = job.blocks.filter(value => value.collectionItemId !== current.itemId && !(value.collectionItemId === undefined && value.questionNumber === item.questionNumber && value.sourceKind === "student"));
+      job.blocks.push(block); item.status = "manual"; item.reason = "已手动补充；" + (block.complete ? "老师已核对完整" : "完整性尚未确认");
+      // A paste supplies the text for this question but does not prove freshness for the next.
+    } else { item.status = "skipped"; item.reason = "老师跳过本题，未补齐学生源码"; }
+    try {
+      if (!await closeOwned(doc, job, job.ownedDialog)) throw new Error("已保留本次结果；请手动关闭网页源码弹窗，再按未读取题目补充");
+      check(doc, job);
+      job.ownedDialog = null; job.waitingIndex = undefined;
+      job.previousSignature = "";
+      for (const remaining of job.items.slice(index + 1)) if (remaining.status === "not-read") { remaining.status = "pending"; remaining.reason = ""; }
+      job.message = "已处理当前题，正在继续后续源码";
+      job.promise = Promise.resolve().then(() => run(doc, job, index + 1));
+    } catch (error) { job.status = job.cancelled ? "stopped" : "interrupted"; job.message = error.message; job.running = false; checkpoint(job); }
+    return view(doc);
   }
   function start(doc, options = {}) {
     const previous = doc.defaultView[KEY];
@@ -165,5 +204,5 @@
   }
   function stop(doc) { const job = doc.defaultView[KEY]; if (job?.running) { job.cancelled = true; job.message = "正在停止，已读取内容会保留"; } return view(doc); }
   async function wait(doc) { await doc.defaultView[KEY]?.promise; return view(doc); }
-  return {start, status: view, stop, wait, open};
+  return {start, status: view, stop, wait, open, resume};
 });

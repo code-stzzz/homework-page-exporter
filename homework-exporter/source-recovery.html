@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>补充当前题源码</title><link rel="stylesheet" href="source-recovery.css"><script src="source-recovery.js" defer></script></head>
+<body>
+  <header><span class="eyebrow">逐题读取 · 手动补充</span><h1 id="question">正在获取当前题目…</h1><p id="student"></p></header>
+  <main>
+    <p id="status" role="status" aria-live="polite">读取暂停时，在这里补上当前题目的学生源码。</p>
+    <section id="editor" hidden>
+      <p id="reason" class="muted"></p>
+      <p>网页源码弹窗已保留。复制其中的学生代码，回到这里按 Ctrl+V 粘贴。</p>
+      <button id="focusSource" class="secondary">切回网页复制</button>
+      <label for="code">当前题目的学生源码</label>
+      <textarea id="code" spellcheck="false" placeholder="请粘贴学生实际提交的代码，保留换行和缩进。"></textarea>
+      <label class="check"><input id="complete" type="checkbox">我已核对题目、学生及代码完整性</label>
+      <button id="saveContinue" class="primary">保存源码并继续下一题</button>
+      <div class="actions"><button id="skip" class="secondary">跳过本题，继续</button><button id="later" class="secondary">稍后补充</button></div>
+      <p class="muted">补充内容进入本次采集；全部处理后仍需核对并保存到采集档案或下载。关闭此窗口不会自动跳过当前题目。</p>
+    </section>
+    <section id="finished" hidden><p>回到原作业页打开插件，即可查看本次汇总、保存档案或导出 Markdown。</p><button id="backToSource" class="secondary">返回原作业页</button></section>
+  </main>
+</body>
+</html>

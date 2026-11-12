@@ -58,3 +58,24 @@ test("运行中提供停止按钮，停止后恢复已取得的源码并允许�
   assert.match(doc.getElementById("markdown").value, /student_answer/);
   dom.window.close();
 });
+
+test("失败位置直接提供手动补充本题，注册后台自动弹窗并允许重新打开", async () => {
+  const paused = result("needs-manual"); paused.pendingManual = {itemId: "0", questionNumber: 5, questionTitle: "强化训练5", reason: "未读取"};
+  paused.items[0] = {...paused.items[0], itemId: "0", status: "failed"};
+  const messages = [];
+  const dom = popup({runtime: {sendMessage: async message => {messages.push(message);return {ok: true};}}, tabs: {query: async () => [{id: 1, url: "https://school.example/detail"}]}, scripting: {executeScript: async args => args.files ? [] : [{result: paused}]}});
+  const doc = dom.window.document; doc.getElementById("autoSource").click(); await turn();
+  const button = doc.querySelector("#autoItems button"); assert.equal(button.textContent, "手动补充本题");
+  assert.equal(messages[0].type, "homework-source-recovery"); assert.equal(messages[0].action, "watch");
+  button.click(); await turn(); assert.equal(messages[1].action, "open"); assert.equal(messages[1].jobId, "job");
+  dom.window.close();
+});
+
+test("扩展更新后可接上旧版已暂停的任务，补齐当前题窗口信息而不重新开始采集", async () => {
+  const old = result("needs-manual"); let injected = false, registered = false;
+  const upgraded = {...old, pendingManual: {itemId: "0", questionNumber: 5, questionTitle: "强化训练5"}, items: [{...old.items[0], itemId: "0", status: "failed"}]};
+  const dom = popup({runtime: {id: "test", sendMessage: async () => {registered = true;return {ok: true};}}, tabs: {query: async () => [{id: 1, url: "https://school.example/detail"}]}, scripting: {executeScript: async args => {if (args.files) {assert.equal(args.files[0], "auto-source.js");injected = true;return [];}return [{result: injected ? upgraded : old}];}}});
+  await turn(); assert.equal(injected, true); assert.equal(registered, true);
+  assert.equal(dom.window.document.querySelector("#autoItems button").textContent, "手动补充本题");
+  dom.window.close();
+});

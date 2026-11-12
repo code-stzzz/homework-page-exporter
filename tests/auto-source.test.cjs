@@ -88,7 +88,7 @@ test("加载占位不会作为源码导出；失败后保留弹窗以便复制�
   assert.equal(state.status, "needs-manual");
   assert.equal(state.items[1].status, "failed"); assert.equal(state.items[2].status, "not-read");
   assert.equal(dom.window.document.querySelectorAll("[role=dialog]").length, 1);
-  assert.match(state.message, /手动补充源码/);
+  assert.match(state.message, /暂停等待手动补充/);
   assert.doesNotMatch(JSON.stringify(state.snapshot.detail.sourceCodeBlocks), /加载中/);
   dom.window.close();
 });
@@ -142,7 +142,7 @@ test("来源入口变成提交按钮或跳转链接时不点击，参考代码�
   const api = dom.window.HomeworkAutoSources; api.start(dom.window.document, {...options, loadTimeoutMs: 150});
   const state = await api.wait(dom.window.document);
   assert.equal(clicked, 0); assert.equal(state.snapshot.detail.sourceCodeBlocks.length, 0);
-  assert.match(state.items[0].reason, /跳转/); assert.equal(state.items[1].status, "failed");
+  assert.match(state.items[0].reason, /跳转/); assert.equal(state.items[1].status, "not-read");
   dom.window.close();
 });
 
@@ -184,4 +184,51 @@ test("手动打开源码同样拒绝学生变化、页面变化和会跳转或�
   assert.throws(() => api.open(doc, request), /跳转新页面/);
   assert.equal(doc.querySelector("[role=dialog]"), null);
   dom.window.close();
+});
+
+test("连续三题失败时逐题暂停粘贴，保存后继续且不重读前题，所有源码进入同份MD", async () => {
+  const dom = page(3); const doc = dom.window.document, opened = [];
+  [...doc.querySelectorAll("a")].forEach((link, index) => link.addEventListener("click", event => {event.preventDefault();opened.push(index + 5);modal(dom, "加载中...");}));
+  const api = dom.window.HomeworkAutoSources; api.start(doc, {...options, loadTimeoutMs: 60});
+  for (let index = 0; index < 3; index++) {
+    const state = await api.wait(doc);
+    assert.equal(state.pendingManual.itemId, String(index)); assert.equal(state.pendingManual.questionNumber, index + 5);
+    assert.equal(doc.querySelectorAll("[role=dialog]").length, 1);
+    const code = `\nint answer_${index + 5} = ${index + 5};\n\t// keep indent\n`;
+    await api.resume(doc, {jobId: state.id, itemId: state.pendingManual.itemId, action: "paste", text: code, complete: true});
+  }
+  const result = await api.wait(doc);
+  assert.equal(result.status, "complete"); assert.deepEqual(opened, [5, 6, 7]);
+  assert.equal(result.snapshot.detail.sourceCollection.manual, 3);
+  assert.equal(result.snapshot.detail.sourceCodeBlocks.length, 3);
+  assert.equal(result.snapshot.detail.sourceCodeBlocks[1].questionNumber, 6);
+  assert.match(md(result), /int answer_7 = 7;/); assert.match(md(result), /原自动读取结果：/);
+  assert.equal(result.pendingManual, null); dom.window.close();
+});
+
+test("手动续读拒绝空代码、旧题号和其他学生；跳过本题后继续但明确未补齐", async () => {
+  const dom = page(2); const doc = dom.window.document;
+  [...doc.querySelectorAll("a")].forEach(link => link.addEventListener("click", event => {event.preventDefault();modal(dom, "加载中...");}));
+  const api = dom.window.HomeworkAutoSources; api.start(doc, {...options, loadTimeoutMs: 60});
+  const state = await api.wait(doc); const req = {jobId: state.id, itemId: "0", action: "paste", text: "int manual = 5;", complete: false};
+  await assert.rejects(api.resume(doc, {...req, text: "  "}), /先粘贴/);
+  await assert.rejects(api.resume(doc, {...req, itemId: "1"}), /题目或任务/);
+  const name = doc.querySelector("main p"); const original = name.textContent; name.textContent = "学生姓名：另一个学生";
+  await assert.rejects(api.resume(doc, req), /学生或课次/); assert.equal(api.status(doc).collected, 0);
+  name.textContent = original;
+  await api.resume(doc, {...req, action: "skip"}); const next = await api.wait(doc);
+  assert.equal(next.items[0].status, "skipped"); assert.equal(next.pendingManual.itemId, "1");
+  await api.resume(doc, {...req, itemId: "1"}); const done = await api.wait(doc);
+  assert.equal(done.status, "partial"); assert.equal(done.snapshot.detail.sourceCodeBlocks[0].complete, false);
+  assert.match(md(done), /已跳过/); dom.window.close();
+});
+
+test("保存后无法安全关闭源码窗口时保留已粘贴代码并停止，不点击提交或猜测下一题", async () => {
+  const dom = page(2); const doc = dom.window.document; let opened = 0;
+  [...doc.querySelectorAll("a")].forEach(link => link.addEventListener("click", event => {event.preventDefault();opened++;modal(dom, "加载中...", {close: false});}));
+  const api = dom.window.HomeworkAutoSources; api.start(doc, {...options, loadTimeoutMs: 60}); const state = await api.wait(doc);
+  const done = await api.resume(doc, {jobId: state.id, itemId: "0", action: "paste", text: "int preserved = 5;", complete: true});
+  assert.equal(done.status, "interrupted"); assert.equal(opened, 1);
+  assert.match(md(done), /int preserved = 5;/); assert.match(done.message, /手动关闭/);
+  assert.equal(doc.querySelectorAll("[role=dialog]").length, 1); dom.window.close();
 });

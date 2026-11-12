@@ -7,7 +7,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 root = Path(__file__).resolve().parent
 extension = root / "homework-exporter"
 manifest = json.loads((extension / "manifest.json").read_text(encoding="utf-8"))
-required = [manifest["action"]["default_popup"], *manifest["icons"].values(), manifest["background"]["service_worker"], "archive.js", "library.html", "auto-source.js", "detail-extractor.js", "editor-reader.js", "extractor.js"]
+required = [manifest["action"]["default_popup"], *manifest["icons"].values(), manifest["background"]["service_worker"], "archive.js", "library.html", "auto-source.js", "detail-extractor.js", "editor-reader.js", "extractor.js", "source-recovery-service.js", "source-recovery.html"]
 for html in extension.glob("*.html"):
     required.extend(re.findall(r'(?:src|href)="([^"#]+)"', html.read_text(encoding="utf-8")))
 for file in required:

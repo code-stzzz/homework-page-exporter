@@ -8,6 +8,7 @@
   <script src="report.js" defer></script>
   <script src="archive.js" defer></script>
   <script src="editor-reader.js" defer></script>
+  <script src="sidebar.js" defer></script>
   <script src="popup.js" defer></script>
 </head>
 <body>
@@ -25,13 +26,25 @@
       <button id="openLibrary" class="secondary">采集档案</button>
       <span class="local"><span aria-hidden="true">●</span> 点击才读取 · 本地生成</span>
     </div>
+    <div id="sidebarStatus" class="sidebar-status" hidden aria-live="polite"><strong id="sidebarStage">待机</strong><span id="sidebarStudent"></span><a id="sidebarOutput" href="#output" hidden>预览与导出</a></div>
   </header>
 
   <main>
     <div id="notice" role="status" aria-live="polite">先在 Edge 中打开学生作业详情或完成情况，再点击上方按钮。</div>
+    <button id="authorizeSidebar" class="primary" hidden>授权小码王作业页</button>
     <section id="autoProgress" class="card" hidden>
       <div class="section-heading"><h2>逐题读取源码</h2><button id="stopAuto" class="secondary">停止读取</button></div>
       <p id="autoMessage" role="status" aria-live="polite"></p><ol id="autoItems" class="detail-list"></ol>
+      <button id="sidebarContinue" class="primary" hidden>继续读取</button>
+      <section id="sidebarRecovery" class="source-code-card" hidden aria-labelledby="sidebarQuestion">
+        <h2 id="sidebarQuestion">补充当前题源码</h2>
+        <p id="sidebarReason"></p>
+        <p>从作业页复制本题的学生源码，回到侧栏粘贴。</p>
+        <label for="sidebarCode">学生源码</label><textarea id="sidebarCode" spellcheck="false" wrap="off" placeholder="在这里粘贴源码"></textarea>
+        <label class="confirm"><input id="sidebarComplete" type="checkbox">我已核对题目、学生和代码完整性</label>
+        <button id="sidebarPaste" class="primary">保存源码并继续下一题</button>
+        <div class="download-actions"><button id="sidebarReopen" class="secondary">打开本题源码</button><button id="sidebarSkip" class="secondary">跳过本题</button><button id="sidebarLater" class="secondary">稍后补充</button></div>
+      </section>
       <p class="scope-note">某题读不到时会暂停，并自动弹出该题粘贴窗口；复制网页学生源码后，点“保存源码并继续下一题”。也可从失败题目旁重新打开补充窗口。</p>
       <p class="scope-note">只处理当前学生本页已加载的“查看源码”入口。运行时请保持作业页不变；可关闭插件弹窗，再打开查看进度。刷新或关闭作业网页会结束本次读取。</p>
     </section>
@@ -104,7 +117,7 @@
         <p class="scope-note">首次与最新结果分别保留，具体答题情况、答案、解析与老师点评见下方 Markdown 全文。</p>
       </section>
 
-      <section class="card output-card">
+      <section id="output" class="card output-card">
         <div class="section-heading"><span class="step">3</span><h2>预览并下载</h2></div>
         <details><summary>查看 Markdown 全文</summary><textarea id="markdown" aria-label="Markdown 预览" readonly spellcheck="false"></textarea></details>
         <label class="confirm"><input id="confirmed" type="checkbox"><span id="confirmLabel">我已核对姓名列、题目列、学生人数及状态。</span></label>

@@ -232,3 +232,50 @@ test("保存后无法安全关闭源码窗口时保留已粘贴代码并停止�
   assert.match(md(done), /int preserved = 5;/); assert.match(done.message, /手动关闭/);
   assert.equal(doc.querySelectorAll("[role=dialog]").length, 1); dom.window.close();
 });
+
+test("侧栏逐题检查点跨刷新恢复，待补代码、题号和已读取源码保持对应", async t => {
+  const first = page(3);
+  const second = page(3);
+  t.after(() => { first.window.close(); second.window.close(); });
+  const opened = [];
+  for (const dom of [first, second]) {
+    [...dom.window.document.querySelectorAll("a")].forEach((link, index) => {
+      link.addEventListener("click", event => {
+        event.preventDefault(); opened.push([dom === first ? "before" : "after", index + 5]);
+        modal(dom, index === 1 ? "加载中..." : `int auto_${index + 5} = 1;`);
+      });
+    });
+  }
+  const firstApi = first.window.HomeworkAutoSources;
+  const before = first.window.document;
+  const after = second.window.document;
+  const secondApi = second.window.HomeworkAutoSources;
+  let state = firstApi.start(before, {...options, stepped: true, loadTimeoutMs: 100});
+  assert.equal(state.cursor, 0);
+  state = await firstApi.advance(before, state);
+  assert.equal(state.cursor, 1); assert.equal(state.status, "ready"); assert.match(md(state), /auto_5/);
+  const saved = JSON.parse(JSON.stringify(await firstApi.advance(before, state)));
+  assert.equal(saved.pendingManual.questionNumber, 6);
+  await secondApi.reopen(after, saved);
+  const request = {jobId: saved.id, itemId: "1", action: "paste", text: "\n  int manual_6 = 1;\n", complete: true};
+  state = await secondApi.supplement(after, saved, request);
+  assert.equal(state.cursor, 2); assert.equal(state.status, "ready");
+  state = await secondApi.advance(after, JSON.parse(JSON.stringify(state)));
+  assert.deepEqual(opened, [["before", 5], ["before", 6], ["after", 6], ["after", 7]]);
+  assert.deepEqual(Array.from(state.snapshot.detail.sourceCodeBlocks, block => block.questionNumber), [5, 6, 7]);
+  assert.match(md(state), /auto_5/); assert.match(md(state), /  int manual_6 = 1;/); assert.match(md(state), /auto_7/);
+});
+
+test("刷新后题号不能唯一对应时保留检查点，不触发错误源码入口", async t => {
+  const original = page(2);
+  const changed = page(1);
+  t.after(() => { original.window.close(); changed.window.close(); });
+  const doc = original.window.document;
+  doc.querySelector("a").addEventListener("click", event => {event.preventDefault();modal(original, "int retained = 5;");});
+  const api = original.window.HomeworkAutoSources;
+  const state = await api.advance(doc, api.start(doc, {...options, stepped: true}));
+  const copy = JSON.parse(JSON.stringify(state));
+  await assert.rejects(changed.window.HomeworkAutoSources.advance(changed.window.document, copy), /无法在当前网页唯一对应/);
+  assert.match(md(state), /int retained/);
+  assert.equal(changed.window.document.querySelector("[role=dialog]"), null);
+});

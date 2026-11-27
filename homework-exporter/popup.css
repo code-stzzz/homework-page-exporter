@@ -5,3 +5,21 @@
 :root .source-code-card{margin-top:12px;padding:12px;background:#f4f8f5;border:1px solid #dae4dc;border-radius:8px}.source-code-card p{margin:5px 0;font-size:11px;color:#65766c}.source-code-card textarea{height:115px}.source-code-card .fields{margin:8px 0}
 :root body.manual-workbench{width:100%;max-width:1040px;max-height:none;margin:auto}.manual-workbench .hero{padding:20px}.manual-workbench #manualCode{height:270px}.manual-workbench #sourceCodeList textarea{height:155px}#manualCode{height:220px}.manual-workbench .mode-bar,.manual-workbench #scan,.manual-workbench #autoSource,.manual-workbench #openManual,.manual-workbench #demo,.manual-workbench #demoDetail{display:none}.source-code-card .download-actions{margin-top:10px}@media(max-width:600px){.manual-workbench .two{grid-template-columns:1fr}.manual-workbench main{padding:12px}}
 .recovery-button{display:block;margin:8px 0 2px;padding:6px 11px;font-size:12px}
+.sidebar{width:auto;min-width:0;max-height:none;overflow:visible}
+.sidebar .hero{padding:14px;position:sticky;top:0;z-index:2}
+.sidebar .hero>p,.sidebar .eyebrow,.sidebar .mark,.sidebar .local,.sidebar #autoProgress>.scope-note,.sidebar footer{display:none}
+.sidebar h1{font-size:18px;margin-bottom:10px}
+.sidebar main{padding:10px}
+.sidebar .hero-actions,.sidebar .download-actions{gap:6px}
+.sidebar button{padding:7px 9px;font-size:12px}
+.sidebar .mode-bar{margin-bottom:8px}
+.sidebar .mode-bar select{width:auto;flex:1;min-width:0}
+.sidebar .card{padding:12px}
+.sidebar .two{grid-template-columns:minmax(0,1fr)}
+.sidebar .section-heading{flex-wrap:wrap}
+.sidebar-status{display:flex;gap:6px 10px;flex-wrap:wrap;align-items:baseline;margin-top:10px;font-size:12px;overflow-wrap:anywhere}
+.sidebar-status strong{padding:1px 7px;border-radius:6px;background:#fff;color:#115d50}
+.sidebar-status a{color:#085e52}
+.sidebar #authorizeSidebar,.sidebar #sidebarContinue{margin-top:8px}
+.sidebar #sidebarCode{min-height:155px;height:24vh;margin-bottom:6px}
+.sidebar #output,.sidebar #sidebarRecovery{scroll-margin-top:170px}

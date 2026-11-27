@@ -88,6 +88,7 @@
       const title = labels.find(node => /^第\s*\d+\s*[课节][\s\-—:：]/.test(flat(rawText(node))) && flat(rawText(node)).length < 100);
       metadata.lessonName = title ? flat(rawText(title)) : "";
     }
+    if (options.metadataOnly) return {metadata, detected};
     const summary = Object.fromEntries(Object.entries(STATS).map(([key, aliases]) => {
       const value = field(aliases);
       return [key, /^\d+$/.test(value) ? value : ""];

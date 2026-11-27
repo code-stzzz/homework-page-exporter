@@ -1,6 +1,7 @@
 "use strict";
 importScripts("archive.js");
 importScripts("source-recovery-service.js");
+importScripts("sidebar-service.js");
 const ARCHIVE_ALARM = "homework-archive-cleanup";
 let queue = Promise.resolve();
 function serialize(work) { const result = queue.then(work); queue = result.catch(() => {}); return result; }

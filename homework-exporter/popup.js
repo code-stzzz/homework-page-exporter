@@ -25,6 +25,7 @@ async function registerAuto(state, tabId, force = false) {
   } catch (error) { notice(`手动窗口未打开：${error.message}。可点失败题目旁的“手动补充本题”重试。`, "error"); }
 }
 async function sourceTab() {
+  if (HomeworkSidebar.enabled()) return HomeworkSidebar.verify();
   if (!manualContext) return (await chrome.tabs.query({active: true, currentWindow: true}))[0];
   const tab = await chrome.tabs.get(manualContext.sourceTabId);
   if (tab?.url !== manualContext.sourceUrl) throw new Error("原作业网页已关闭或切换，请回到当前学生页面重新打开手动补充窗口。");
@@ -107,6 +108,7 @@ function updatePreview() {
     invalidate(); currentReport = null;
     try { currentReport = HomeworkReport.buildDetail(snapshot, options()); currentReport.lessonDate = $("lessonDate").value; $("markdown").value = HomeworkReport.markdown(currentReport); }
     catch (error) { $("markdown").value = ""; notice(error.message, "error"); }
+    HomeworkSidebar.saveReview();
     return;
   }
   invalidate(); currentReport = null;
@@ -123,6 +125,7 @@ function updatePreview() {
     $("markdown").value = "";
     $("warnings").append(element("p", error.message));
   }
+  HomeworkSidebar.saveReview();
 }
 function showSnapshot(value, demo = false) {
   snapshot = value;
@@ -258,10 +261,11 @@ async function openQuestionSource() {
     const question = snapshot.detail.questions.find(q => String(q.number) === $("manualQuestion").value);
     if (!question) throw new Error("请先选择所属题目。");
     const tab = await sourceTab();
-    await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", files: ["detail-extractor.js", "editor-reader.js", "extractor.js", "auto-source.js"]});
-    const results = await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", args: [{url: manualContext?.sourceUrl || tab.url, metadata: snapshot.detail.metadata, questionNumber: question.number}], func: request => globalThis.HomeworkAutoSources.open(document, request)});
+    const target = tab.documentId ? {tabId: tab.tabId, documentIds: [tab.documentId]} : {tabId: tab.id};
+    await chrome.scripting.executeScript({target, world: "MAIN", files: ["detail-extractor.js", "editor-reader.js", "extractor.js", "auto-source.js"]});
+    const results = await chrome.scripting.executeScript({target, world: "MAIN", args: [{url: manualContext?.sourceUrl || tab.url, metadata: snapshot.detail.metadata, questionNumber: question.number}], func: request => globalThis.HomeworkAutoSources.open(document, request)});
     if (!results[0]?.result) throw new Error("网页未返回打开结果，请在原网页手动点击“查看源码”。");
-    await chrome.tabs.update(tab.id, {active: true});
+    if (!tab.documentId) await chrome.tabs.update(tab.id, {active: true});
     if (chrome.windows?.update && tab.windowId !== undefined) await chrome.windows.update(tab.windowId, {focused: true});
     $("manualStatus").textContent = `已打开第${question.number}题入口。请等学生代码加载后复制，返回本窗口粘贴；下题前先关闭网页源码弹窗。`;
   } catch (error) { $("manualStatus").textContent = error.message || String(error); }
@@ -280,6 +284,7 @@ async function openManual() {
   } catch (error) { notice(error.message || String(error), "error"); }
 }
 async function initialize() {
+  if (HomeworkSidebar.enabled()) { await HomeworkSidebar.initialize(); return; }
   if (!location.hash.startsWith("#manual=")) { await restoreAuto(); return; }
   document.body.classList.add("manual-workbench"); document.title = "手动补充学生源码";
   try {
@@ -320,7 +325,7 @@ function autoControls(running) {
   for (const id of ["scan", "autoSource", "openManual", "demo", "demoDetail", "mode", "addManualSource", "openQuestionSource"]) $(id).disabled = running;
   $("stopAuto").disabled = !running;
 }
-function showAutoProgress(state) {
+function showAutoProgress(state, reopen) {
   $("autoProgress").hidden = false;
   $("autoMessage").textContent = `${state.message}（已处理 ${state.processed}/${state.total}，取得 ${state.collected} 段代码）`;
   $("autoItems").replaceChildren();
@@ -329,7 +334,7 @@ function showAutoProgress(state) {
     const row = element("li", `${item.questionTitle}：${labels[item.status] || item.status}${item.reason ? " · " + item.reason : ""}`);
     if (state.pendingManual?.itemId === item.itemId) {
       const button = element("button", "手动补充本题", "secondary recovery-button");
-      button.addEventListener("click", () => { if (activeAutoJob) registerAuto(state, activeAutoJob.tabId, true); });
+      button.addEventListener("click", reopen || (() => { if (activeAutoJob) registerAuto(state, activeAutoJob.tabId, true); }));
       row.append(button);
     }
     $("autoItems").append(row);
@@ -411,6 +416,12 @@ function demoSnapshot() {
 }
 async function download(kind) {
   if (!currentReport || !$("confirmed").checked || busy) return;
+  const reviewed = currentReport;
+  if (HomeworkSidebar.enabled() && !isDemo) {
+    try { await HomeworkSidebar.verify(); }
+    catch (error) { notice(error.message, "error"); return; }
+    if (reviewed !== currentReport || !$("confirmed").checked) return;
+  }
   const content = kind === "md" ? HomeworkReport.markdown(currentReport) : JSON.stringify(currentReport, null, 2) + "\n";
   const blob = new Blob([content], {type: kind === "md" ? "text/markdown;charset=utf-8" : "application/json;charset=utf-8"});
   const url = URL.createObjectURL(blob);
@@ -424,8 +435,11 @@ async function download(kind) {
 }
 async function saveArchive() {
   if (!currentReport || !$("confirmed").checked || busy || isDemo) return;
+  const reviewed = currentReport;
   busy = true; $("saveArchive").disabled = true;
   try {
+    if (HomeworkSidebar.enabled()) await HomeworkSidebar.verify();
+    if (reviewed !== currentReport || !$("confirmed").checked) return;
     if (!HomeworkArchive.day($("lessonDate").value)) throw new Error("请填写有效的作业／上课日期后再保存。");
     if (!globalThis.chrome?.runtime?.sendMessage) throw new Error("请将新版插件加载到 Edge 后使用采集档案。");
     const result = await chrome.runtime.sendMessage({type: "homework-archive", action: "save", report: currentReport, classification: {className: $("className").value, lessonDate: $("lessonDate").value}});
@@ -442,16 +456,25 @@ async function openLibrary() {
   } catch (error) { notice(error.message || String(error), "error"); }
 }
 
-$("scan").addEventListener("click", scan);
-$("autoSource").addEventListener("click", startAuto);
-$("openManual").addEventListener("click", openManual);
-$("addManualSource").addEventListener("click", addManualSource);
+$("scan").addEventListener("click", () => HomeworkSidebar.enabled() ? HomeworkSidebar.read("scan") : scan());
+$("autoSource").addEventListener("click", () => HomeworkSidebar.enabled() ? HomeworkSidebar.read("start") : startAuto());
+if (!HomeworkSidebar.enabled()) $("openManual").addEventListener("click", openManual);
+$("addManualSource").addEventListener("click", async () => {
+  if (HomeworkSidebar.enabled() && !isDemo) {
+    const original = snapshot;
+    try { await HomeworkSidebar.verify(); }
+    catch (error) { notice(error.message, "error"); return; }
+    if (original !== snapshot) return;
+  }
+  addManualSource();
+});
 $("openQuestionSource").addEventListener("click", openQuestionSource);
-$("cancelManualEdit").addEventListener("click", resetManualForm);
-$("manualQuestion").addEventListener("change", () => { $("manualComplete").checked = false; updateManualAction(); });
-$("manualKind").addEventListener("change", updateManualAction);
-$("manualCode").addEventListener("input", () => { $("manualComplete").checked = false; });
-$("stopAuto").addEventListener("click", stopAuto);
+$("cancelManualEdit").addEventListener("click", () => { resetManualForm(); HomeworkSidebar.saveReview(); });
+$("manualQuestion").addEventListener("change", () => { $("manualComplete").checked = false; updateManualAction(); HomeworkSidebar.saveReview(); });
+$("manualKind").addEventListener("change", () => { updateManualAction(); HomeworkSidebar.saveReview(); });
+$("manualCode").addEventListener("input", () => { $("manualComplete").checked = false; HomeworkSidebar.saveReview(); });
+for (const id of ["manualLanguage", "manualComplete"]) $(id).addEventListener("change", HomeworkSidebar.saveReview);
+$("stopAuto").addEventListener("click", () => HomeworkSidebar.enabled() ? HomeworkSidebar.perform("stop") : stopAuto());
 $("demo").addEventListener("click", () => { $("mode").value = "auto"; showSnapshot(demoSnapshot(), true); });
 $("demoDetail").addEventListener("click", () => { $("mode").value = "auto"; showSnapshot(detailDemoSnapshot(), true); });
 $("mode").addEventListener("change", () => { if (snapshot) showSnapshot(snapshot, isDemo); });

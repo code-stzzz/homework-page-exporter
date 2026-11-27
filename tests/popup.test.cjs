@@ -141,7 +141,10 @@ test("已核对的真实采集可按指定日期班级保存，演示数据不�
 
 test("档案后台仅增加本地存储和定时权限，不声明全站、cookie或自动页面采集", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(folder, "manifest.json"), "utf8"));
-  assert.deepEqual(manifest.permissions, ["activeTab", "scripting", "downloads", "storage", "alarms"]);
+  assert.deepEqual(manifest.permissions, ["activeTab", "scripting", "downloads", "storage", "alarms", "sidePanel"]);
+  assert.deepEqual(manifest.optional_host_permissions, ["https://new-teacher-vip.xiaomawang.com/*"]);
+  assert.equal(manifest.side_panel.default_path, "popup.html");
+  assert.equal(manifest.action.default_popup, undefined);
   assert.equal(manifest.host_permissions, undefined);
   assert.deepEqual(manifest.background, {service_worker: "background.js"});
   assert.equal(manifest.content_scripts, undefined);

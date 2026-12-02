@@ -85,8 +85,10 @@
     }
     const metadata = Object.fromEntries(Object.entries(FIELDS).map(([key, aliases]) => [key, field(aliases)]));
     if (!metadata.lessonName) {
-      const title = labels.find(node => /^第\s*\d+\s*[课节][\s\-—:：]/.test(flat(rawText(node))) && flat(rawText(node)).length < 100);
-      metadata.lessonName = title ? flat(rawText(title)) : "";
+      const titles = labels.map(node => flat(rawText(node))).filter(text => /^第\s*\d+\s*[课节][\s\-—:：]/.test(text))
+        .map(text => text.split(/\s返\s*回(?:\s|$)|\s(?:学生|学员)姓名|\s上课时间|\s所属班级/)[0].trim())
+        .filter(text => text.length < 100);
+      metadata.lessonName = titles.sort((a, b) => a.length - b.length)[0] || "";
     }
     if (options.metadataOnly) return {metadata, detected};
     const summary = Object.fromEntries(Object.entries(STATS).map(([key, aliases]) => {
@@ -123,12 +125,27 @@
       }
     }
 
-    const titlePattern = /^(?:强化训练|基础训练|拓展训练|随堂练习|课后练习|题目|练习)\s*\d+/;
+    const titlePattern = /^(?:进阶训练|强化训练|基础训练|拓展训练|随堂练习|课后练习|题目|练习)\s*\d+/;
     const titleAnchors = labels.filter(node => titlePattern.test(flat(rawText(node))) && ![...node.children].some(child => titlePattern.test(flat(rawText(child)))));
     const cardSelector = "article,section,li,[data-question-id],[data-task-id],.question-item,.homework-item,[class*='questionItem'],[class*='homeworkItem'],[class*='question-detail']";
     const typePattern = /单选题|多选题|判断题|填空题|编程题|简答题|创作题/;
+    const numberedPrefix = /^\s*(\d{1,3})\s*[.、．]\s*((?:非必做|必做|选做|选学|拓展)\s*)?(单选题|多选题|判断题|填空题|编程题|简答题|创作题)(?:\s|$)/;
+    const numbered = node => flat(rawText(node)).match(numberedPrefix);
+    const typedHeaders = labels.filter(node => numbered(node) && !dialogs.some(dialog => dialog.contains(node))
+      && ![...node.children].some(child => numbered(child)?.[1] === numbered(node)[1]));
+    const headers = new Map();
+    for (const header of typedHeaders) {
+      const match = numbered(header);
+      let card = header;
+      for (let ancestor = header.parentElement; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
+        if (numbered(ancestor)?.[1] !== match[1] || /作业总评|作业总评价/.test(rawText(ancestor))
+          || typedHeaders.some(other => other !== header && ancestor.contains(other))) break;
+        card = ancestor;
+      }
+      if (!headers.has(card)) headers.set(card, {match, header});
+    }
     const candidates = [...root.querySelectorAll(cardSelector)].filter(node => visible(node) && typePattern.test(flat(rawText(node))) && (titleAnchors.some(anchor => node.contains(anchor)) || node.hasAttribute("data-question-id") || node.hasAttribute("data-task-id")));
-    let cards = candidates.filter(node => !candidates.some(other => other !== node && node.contains(other)));
+    let cards = [...headers.keys(), ...candidates.filter(node => ![...headers.keys()].some(card => card.contains(node) || node.contains(card)) && !candidates.some(other => other !== node && node.contains(other)))];
     if (!cards.length) {
       for (const anchor of titleAnchors) {
         for (let node = anchor.parentElement; node && node !== root; node = node.parentElement) {
@@ -142,12 +159,22 @@
     cards = [...new Set(cards)].filter(node => !cards.some(other => other !== node && other.contains(node)));
     const order = new Map([...root.querySelectorAll("*")].map((node, index) => [node, index]));
     cards.sort((a, b) => order.get(a) - order.get(b));
+    function questionHeader(card, i) {
+      const observed = headers.get(card);
+      const anchor = titleAnchors.find(node => card.contains(node));
+      const match = observed?.match || numbered(card);
+      const number = Number(match?.[1] || flat(rawText(card)).match(/^\s*(\d+)\s*[.、．]/)?.[1] || (anchor && flat(rawText(anchor)).match(/(\d+)/)?.[1])) || i + 1;
+      const headerTitle = observed && flat(rawText(observed.header)).slice(match[0].length).split(/查看源码|提交次数|答案解析/)[0].trim();
+      const title = (anchor ? flat(rawText(anchor)).split("查看源码")[0].trim() : headerTitle) || `第 ${number} 题`;
+      return {number, title, numberVerified: Boolean(match || /^\s*\d+\s*[.、．]/.test(flat(rawText(card))))};
+    }
+    const questionHeaders = new Map(cards.map((card, i) => [card, questionHeader(card, i)]));
     const sourceLinks = [...root.querySelectorAll("a,button,span")].filter(node => visible(node) && !node.closest(DIALOG) && flat(rawText(node)) === "查看源码");
     const sourceTargets = sourceLinks.filter(node => !sourceLinks.some(other => other !== node && node.contains(other))).map(node => {
       const card = cards.find(card => card.contains(node));
-      const titleNode = card && titleAnchors.find(anchor => card.contains(anchor));
-      const title = titleNode ? flat(rawText(titleNode)).replace(/查看源码.*$/, "").trim() : "题目未确认";
-      const number = card ? Number(flat(rawText(card)).match(/^\s*(\d+)\s*[.、．]/)?.[1] || title.match(/(\d+)/)?.[1]) || null : null;
+      const header = questionHeaders.get(card);
+      const title = header?.title || "题目未确认";
+      const number = header?.numberVerified ? header.number : null;
       return {path: pathOf(node), questionNumber: number, questionTitle: title};
     });
 
@@ -181,11 +208,20 @@
     }
     const questions = cards.map((node, i) => {
       const content = flat(rawText(node));
-      const titleNode = titleAnchors.find(anchor => node.contains(anchor));
-      const title = titleNode ? flat(rawText(titleNode)).replace(/查看源码.*$/, "").trim() : `第 ${i + 1} 题`;
-      const number = Number(content.match(/^\s*(\d+)\s*[.、．]/)?.[1] || title.match(/(\d+)/)?.[1]) || i + 1;
+      const {number, title, numberVerified} = questionHeaders.get(node);
+      const requirementText = content.slice(0, 100);
+      const submission = content.match(/提交次数\s*[:：]?\s*(\d+)/);
+      const correct = content.match(/正确次数\s*[:：]?\s*(\d+)/);
+      const historyRate = content.match(/正确率\s*[:：]?\s*(\d+(?:\.\d+)?\s*%)/);
+      const attemptStatus = label => {
+        const matches = attempts.find(row => row.label === label)?.items.filter(item => item.number === number);
+        return matches?.length === 1 ? matches[0].status : "unknown";
+      };
       const codeNodes = [...node.querySelectorAll(CODE)].filter(code => visible(code) && !code.parentElement?.closest(CODE));
-      return {number, title, type: content.match(typePattern)?.[0] || "未识别题型", requirement: /必做/.test(content.slice(0, 100)) ? "必做" : "未标注", codeBlocks: codeNodes.map(code => {
+      return {number, title, numberVerified, type: numbered(node)?.[3] || content.match(typePattern)?.[0] || "未识别题型",
+        requirement: /非必做|选做|选学/.test(requirementText) ? "选做" : /必做/.test(requirementText) ? "必做" : "未标注",
+        submissionCount: submission ? Number(submission[1]) : null, correctSubmissionCount: correct ? Number(correct[1]) : null,
+        historicalCorrectRate: historyRate?.[1] || null, codeBlocks: codeNodes.map(code => {
         let context = "页面代码（归属待核对）";
         for (let parent = code.parentElement; parent && node.contains(parent); parent = parent.parentElement) {
           const prefix = flat(rawText(parent)).split(flat(rawText(code)))[0];
@@ -194,9 +230,18 @@
           if (parent === node) break;
         }
         return {language: language(code), text: codeText(code), context};
-      }), imageCount: [...node.querySelectorAll("img")].filter(visible).length, selectedOptions: [...node.querySelectorAll("input[type='radio']:checked,input[type='checkbox']:checked,[role='radio'][aria-checked='true']")].filter(visible).map(input => flat(rawText(input.closest("label") || input.parentElement))), initialResult: attempts.find(row => row.label === "首次答题结果")?.items.find(item => item.number === number)?.status || "unknown", latestResult: attempts.find(row => row.label === "最新答题结果")?.items.find(item => item.number === number)?.status || "unknown"};
+      }), imageCount: [...node.querySelectorAll("img")].filter(visible).length, selectedOptions: [...node.querySelectorAll("input[type='radio']:checked,input[type='checkbox']:checked,[role='radio'][aria-checked='true']")].filter(visible).map(input => flat(rawText(input.closest("label") || input.parentElement))), initialResult: attemptStatus("首次答题结果"), latestResult: attemptStatus("最新答题结果")};
     });
     const cardMap = new Map(cards.map((node, i) => [node, questions[i]]));
+    const expandTargets = [];
+    for (const [card, question] of cardMap) {
+      if (!question.numberVerified) continue;
+      const controls = [...card.querySelectorAll("a,button,span,[role='button']")]
+        .filter(node => visible(node) && flat(rawText(node)) === "展开" && !dialogs.some(dialog => dialog.contains(node)));
+      for (const control of controls.filter(node => !controls.some(other => other !== node && node.contains(other)))) {
+        expandTargets.push({path: pathOf(control), questionNumber: question.number});
+      }
+    }
     const sourceCodeBlocks = [];
     for (const [dialogIndex, dialog] of dialogs.entries()) {
       const titleNode = dialog.querySelector(".el-dialog__title,.el-message-box__title,.ant-modal-title,.ivu-modal-header,[role='heading'],h1,h2,h3");
@@ -279,7 +324,7 @@
     if (root.querySelector("canvas")) warnings.push("页面存在 Canvas 绘制内容，不能直接按文字导出。");
     warnings.push("仅记录当前页面已加载的可见内容；历史答题记录、查看源码弹窗等需手动打开后重新读取。顶部首次与最新结果分别记录，不推断未显示的提交历史。");
     if (!sourceCodeBlocks.length && [...root.querySelectorAll("a,button,span")].some(node => visible(node) && flat(rawText(node)) === "查看源码")) warnings.push("本次未取得已打开弹窗的学生源码。请先点题目旁“查看源码”，保持窗口打开后再读取；答案解析中的代码仍属于参考代码。");
-    return {detected: detected || sourceCodeBlocks.length > 0, metadata, summary, attempts, questions, imageCount, bodyMarkdown, sourceCodeBlocks, sourceTargets, warnings};
+    return {detected: detected || sourceCodeBlocks.length > 0, metadata, summary, attempts, questions, imageCount, bodyMarkdown, sourceCodeBlocks, sourceTargets, expandTargets, warnings};
   }
   return {extractDocument};
 });

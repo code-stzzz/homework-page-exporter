@@ -8,6 +8,8 @@
   <script src="report.js" defer></script>
   <script src="archive.js" defer></script>
   <script src="editor-reader.js" defer></script>
+  <script src="batch-list.js" defer></script>
+  <script src="batch-panel.js" defer></script>
   <script src="sidebar.js" defer></script>
   <script src="popup.js" defer></script>
 </head>
@@ -21,7 +23,7 @@
     <label class="mode-bar">读取类型<select id="mode"><option value="auto">自动识别（推荐）</option><option value="detail">学生作业详情／页面正文</option><option value="table">班级作业表格</option></select></label>
     <div class="hero-actions">
       <button id="scan" class="primary">读取当前作业页面 <span aria-hidden="true">↗</span></button>
-      <button id="autoSource" class="primary">逐题读取全部源码</button>
+      <button id="autoSource" class="primary">读取未通过编程题源码</button>
       <button id="openManual" class="secondary">手动补充源码（独立窗口）</button>
       <button id="openLibrary" class="secondary">采集档案</button>
       <span class="local"><span aria-hidden="true">●</span> 点击才读取 · 本地生成</span>
@@ -32,6 +34,21 @@
   <main>
     <div id="notice" role="status" aria-live="polite">先在 Edge 中打开学生作业详情或完成情况，再点击上方按钮。</div>
     <button id="authorizeSidebar" class="primary" hidden>授权小码王作业页</button>
+    <section id="batchPanel" class="card" hidden>
+      <h2>C++ 作业批量导出</h2>
+      <p id="batchScope" class="scope-note"></p>
+      <div id="batchStart">
+        <div class="download-actions"><label>本页样本行号<input id="batchSampleRow" type="number" value="1" min="1" max="200"></label><button id="batchSample" class="secondary">验收这一份</button></div>
+        <label class="confirm"><input id="batchAuto" type="checkbox">采集后在本机生成反馈</label>
+        <button id="batchAll" class="primary">处理当前筛选的全部作业</button>
+      </div>
+      <p id="batchStatus" role="status" aria-live="polite"></p>
+      <p id="batchMessage" class="scope-note" role="status"></p>
+      <div class="download-actions">
+        <button id="batchPause" class="secondary" hidden>暂停批次</button><button id="batchResume" class="secondary" hidden>继续批次</button><button id="batchRetry" class="secondary" hidden>重试异常作业</button>
+        <button id="batchJson" class="secondary" hidden>导出原始 JSON</button><button id="batchMarkdown" class="secondary" hidden>导出作业 Markdown</button><button id="batchGenerate" class="primary" hidden>在本机生成反馈</button>
+      </div>
+    </section>
     <section id="autoProgress" class="card" hidden>
       <div class="section-heading"><h2>逐题读取源码</h2><button id="stopAuto" class="secondary">停止读取</button></div>
       <p id="autoMessage" role="status" aria-live="polite"></p><ol id="autoItems" class="detail-list"></ol>

@@ -139,12 +139,14 @@ globalThis.HomeworkSidebar = (() => {
       $("authorizeSidebar").hidden = granted || (!result.page && result.hasUrl) || Boolean(result.page && new URL(result.page.url).origin !== new URL(sitePermission).origin);
       if (!result.page) {
         reset(); tabId = result.tabId;
+        globalThis.HomeworkBatchPanel?.context(windowId, null);
         notice(result.hasUrl ? "请打开已登录的作业页，侧栏会跟随当前标签。" : "打开小码王作业页后可以授权。其他网站请点击工具栏的插件图标授权当前标签。");
         return;
       }
       const changed = page?.key !== result.page.key || page?.documentId !== result.page.documentId || page?.url !== result.page.url;
       if (changed) reset();
       page = result.page; tabId = page.tabId;
+      globalThis.HomeworkBatchPanel?.context(windowId, page);
       await draftWrites.get(page.key)?.catch(() => {});
       if (revision !== version) return;
       if (changed) savedDraft = {...result.draft, ...draftCache.get(page.key)};

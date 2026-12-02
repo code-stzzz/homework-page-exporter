@@ -23,3 +23,5 @@
 .sidebar #authorizeSidebar,.sidebar #sidebarContinue{margin-top:8px}
 .sidebar #sidebarCode{min-height:155px;height:24vh;margin-bottom:6px}
 .sidebar #output,.sidebar #sidebarRecovery{scroll-margin-top:170px}
+#batchPanel .download-actions{align-items:end;margin-top:8px}
+#batchSampleRow{display:block;width:7em;min-height:30px}

@@ -377,7 +377,7 @@ async function startAuto() {
     const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
     if (!tab?.id || !/^https?:\/\//i.test(tab.url || "") || /\/(?:user\/)?login(?:\/|$)/i.test(new URL(tab.url).pathname)) throw new Error("请先登录并打开当前学生的作业详情页面。");
     await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", files: ["detail-extractor.js", "editor-reader.js", "extractor.js", "auto-source.js"]});
-    const results = await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", func: () => globalThis.HomeworkAutoSources.start(document)});
+    const results = await chrome.scripting.executeScript({target: {tabId: tab.id}, world: "MAIN", func: () => globalThis.HomeworkAutoSources.start(document, {wrongOnly: true})});
     if (!results[0]?.result) throw new Error("页面没有返回任务状态。");
     clearSnapshot(); acceptAutoState(results[0].result, tab.id);
   } catch (error) { autoControls(false); notice(`逐题读取未开始：${error.message || String(error)}`, "error"); }

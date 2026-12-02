@@ -86,7 +86,7 @@ test("未授权的新标签保持待机，拒绝授权后不读取作业或扩�
   await turn(); assert.equal(find("authorizeSidebar").hidden, false);
   find("authorizeSidebar").click(); await turn();
   assert.match(find("notice").textContent, /未授权/); assert.equal(find("scan").disabled, true);
-  assert.ok(panel.calls.every(call => call.action === "context"));
+  assert.ok(panel.calls.every(call => call.action === "context" || call.action === "status" && call.type === "homework-batch"));
 });
 
 test("后台锁定文档和学生，导航后保留检查点、仅原作业恢复并拒绝旧面板操作", async () => {

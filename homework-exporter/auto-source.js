@@ -33,6 +33,26 @@
     const {studentName, className, lessonName, lessonTime} = detail.metadata || {};
     return JSON.stringify([studentName, className, lessonName, lessonTime]);
   }
+  function wrongSourcePlan(detail) {
+    const targets = [], unresolved = [];
+    const latest = detail.attempts?.find(attempt => attempt.label === "最新答题结果")?.items || [];
+    const wrongNumbers = [...new Set(latest.filter(item => item.status === "incorrect").map(item => item.number))];
+    for (const number of wrongNumbers) {
+      const matches = detail.questions.filter(question => question.number === number && question.numberVerified);
+      const question = matches.length === 1 ? matches[0] : null;
+      const entry = {questionNumber: number, questionTitle: question?.title || `第 ${number} 题`};
+      if (!question || question.latestResult !== "incorrect") {
+        unresolved.push({...entry, status: "unknown", reason: "无法唯一确认题目或最新结果"});
+      } else if (question.type === "编程题" || question.type === "创作题") {
+        const links = detail.sourceTargets.filter(target => target.questionNumber === number && target.questionTitle === question.title);
+        if (question.submissionCount === 0) continue;
+        // A source entry bound to this question also evidences a submission; a bare red dot does not.
+        if (links.length === 1 && (question.type === "编程题" || question.submissionCount > 0)) targets.push(links[0]);
+        else unresolved.push({...entry, status: "unavailable", reason: "没有可唯一对应的学生源码入口"});
+      }
+    }
+    return {targets, unresolved};
+  }
   function pending(job) {
     if (job.running || job.status !== "needs-manual") return null;
     const index = job.waitingIndex ?? job.items.findIndex(item => ["failed", "partial"].includes(item.status));
@@ -42,7 +62,7 @@
   function view(doc) {
     const job = doc.defaultView[KEY];
     if (!job || doc.location.href !== job.url) return null;
-    return {id: job.id, cursor: job.cursor, startedAt: job.startedAt, running: job.running, status: job.status, message: job.message, total: job.items.length, discovered: job.discovered, processed: job.items.filter(item => !["pending", "reading", "not-read"].includes(item.status)).length, collected: job.blocks.length, pendingManual: pending(job), items: job.items.map(({questionNumber, questionTitle, status, reason, autoStatus, autoReason}, index) => ({itemId: String(index), questionNumber, questionTitle, status, reason, autoStatus, autoReason})), snapshot: job.running ? null : job.snapshot};
+    return {id: job.id, cursor: job.cursor, startedAt: job.startedAt, wrongOnly: Boolean(job.options.wrongOnly), running: job.running, status: job.status, message: job.message, total: job.items.length, discovered: job.discovered, processed: job.items.filter(item => !["pending", "reading", "not-read"].includes(item.status)).length, collected: job.blocks.length, pendingManual: pending(job), items: job.items.map(({questionNumber, questionTitle, status, reason, autoStatus, autoReason}, index) => ({itemId: String(index), questionNumber, questionTitle, status, reason, autoStatus, autoReason})), snapshot: job.running ? null : job.snapshot};
   }
   async function closeOwned(doc, job, dialog) {
     if (!dialog || !dialog.isConnected || !visible(dialog) || doc.location.href !== job.url) return true;
@@ -85,6 +105,9 @@
     if (dialogs(doc).length) throw new Error("出现了其他弹窗，已停止；请先关闭弹窗再重新读取");
     const current = read(doc);
     if (identity(current) !== job.identity) throw new Error("学生或课次信息变化，已停止，防止源码归错学生");
+    if (job.options.wrongOnly && !wrongSourcePlan(current).targets.some(target => target.path === item.path && target.questionNumber === item.questionNumber)) {
+      return {status: "skipped", reason: "本题已不满足最新未通过的编程题条件，未打开源码"};
+    }
     const freshTarget = current.sourceTargets.find(target => target.path === item.path && target.questionNumber === item.questionNumber && target.questionTitle === item.questionTitle);
     if (!freshTarget) throw new Error("本题源码入口已变化，请重新采集当前页面");
     const {link, error} = sourceLink(doc, item);
@@ -145,7 +168,7 @@
         const outcome = await captureOne(doc, job, item);
         Object.assign(item, {status: outcome.status, reason: outcome.reason});
         if (outcome.blocks) job.blocks.push(...outcome.blocks.map(block => ({...block, collectionItemId: String(index)})));
-        if (outcome.status !== "success") {
+        if (outcome.status !== "success" && outcome.status !== "skipped") {
           job.waitingIndex = index;
           job.status = "needs-manual";
           job.message = `${item.questionTitle} 未能完整读取，已暂停等待手动补充；复制网页源码到补充窗口，保存后继续下一题`;
@@ -161,7 +184,7 @@
         await sleep(doc, job.options.betweenMs);
       }
       job.status = job.items.some(item => !["success", "manual"].includes(item.status)) || job.blocks.some(block => !block.complete) ? "partial" : "complete";
-      job.message = job.items.length ? "逐题读取完成，请核对结果后导出" : "未找到当前页面已加载的“查看源码”入口";
+      job.message = job.items.length ? "逐题读取完成，请核对结果后导出" : job.options.wrongOnly ? "没有可自动读取源码的最新未通过编程题，请核对结果" : "未找到当前页面已加载的“查看源码”入口";
     } catch (error) {
       job.status = job.cancelled ? "stopped" : "interrupted"; job.message = error.message || String(error);
       for (const item of job.items) if (item.status === "reading") { item.status = job.cancelled ? "stopped" : "failed"; item.reason = job.message; }
@@ -212,10 +235,12 @@
     if (dialogs(doc).length) throw new Error("请先关闭当前页面已有的弹窗，再开始逐题读取源码");
     const detail = read(doc);
     if (!detail.detected || !detail.metadata?.studentName) throw new Error("请在单个学生的作业详情页使用逐题读取，并确认页面显示学生姓名");
-    const discovered = detail.sourceTargets?.length || 0;
+    const selection = options.wrongOnly ? wrongSourcePlan(detail) : {targets: detail.sourceTargets || [], unresolved: []};
+    const discovered = selection.targets.length;
+    if (options.wrongOnly) for (const item of selection.unresolved) detail.warnings.push(`${item.questionTitle}：${item.reason}`);
     const settings = {pollMs: 200, stableMs: 1000, loadTimeoutMs: 12000, closeTimeoutMs: 2500, betweenMs: 400, ...options};
     const stepped = options.stepped === true;
-    const job = {id: String(Date.now()) + "-" + Math.random().toString(36).slice(2), startedAt: Date.now(), url: doc.location.href, identity: identity(detail), stepped, cursor: 0, running: !stepped, cancelled: false, status: stepped ? "ready" : "running", message: "开始逐题读取源码", options: settings, discovered, items: (detail.sourceTargets || []).slice(0, 50).map(target => ({...target, status: "pending", reason: ""})), blocks: [], previousSignature: "", ownedDialog: null, snapshot: {...Tables.extractDocument(doc), detail}};
+    const job = {id: String(Date.now()) + "-" + Math.random().toString(36).slice(2), startedAt: Date.now(), url: doc.location.href, identity: identity(detail), stepped, cursor: 0, running: !stepped, cancelled: false, status: stepped ? "ready" : "running", message: "开始逐题读取源码", options: settings, discovered, items: selection.targets.slice(0, 50).map(target => ({...target, status: "pending", reason: ""})), blocks: [], previousSignature: "", ownedDialog: null, snapshot: {...Tables.extractDocument(doc), detail}};
     doc.defaultView[KEY] = job;
     if (!stepped) job.promise = Promise.resolve().then(() => run(doc, job));
     return view(doc);
@@ -236,7 +261,7 @@
       }
       return {...item, path: matches[0].path};
     });
-    const restored = {id: saved.id, startedAt: saved.startedAt, url: doc.location.href, identity: expected, stepped: true, cursor: saved.cursor, status: saved.status, message: saved.message, waitingIndex: saved.pendingManual ? Number(saved.pendingManual.itemId) : undefined, running: false, cancelled: false, options: {pollMs: 200, stableMs: 1000, loadTimeoutMs: 12000, closeTimeoutMs: 2500, betweenMs: 400}, discovered: saved.discovered, items, blocks: saved.snapshot.detail.sourceCodeBlocks || [], previousSignature: "", ownedDialog: null, snapshot: saved.snapshot};
+    const restored = {id: saved.id, startedAt: saved.startedAt, url: doc.location.href, identity: expected, stepped: true, cursor: saved.cursor, status: saved.status, message: saved.message, waitingIndex: saved.pendingManual ? Number(saved.pendingManual.itemId) : undefined, running: false, cancelled: false, options: {pollMs: 200, stableMs: 1000, loadTimeoutMs: 12000, closeTimeoutMs: 2500, betweenMs: 400, wrongOnly: saved.wrongOnly}, discovered: saved.discovered, items, blocks: saved.snapshot.detail.sourceCodeBlocks || [], previousSignature: "", ownedDialog: null, snapshot: saved.snapshot};
     doc.defaultView[KEY] = restored;
     return restored;
   }
@@ -255,6 +280,9 @@
     const job = requireJob(doc, saved);
     const current = pending(job);
     if (!current || job.running) throw new Error("当前没有待补充的题目");
+    if (job.options.wrongOnly && !wrongSourcePlan(read(doc)).targets.some(target => target.questionNumber === current.questionNumber && target.questionTitle === current.questionTitle)) {
+      throw new Error("当前页面已不满足最新未通过的编程题条件");
+    }
     if (job.ownedDialog?.isConnected && visible(job.ownedDialog)) return true;
     if (dialogs(doc).length) throw new Error("请先关闭网页上已有的弹窗");
     const {link, error} = sourceLink(doc, job.items[Number(current.itemId)]);
@@ -272,6 +300,44 @@
   }
   function stop(doc) { const job = doc.defaultView[KEY]; if (job?.running) { job.cancelled = true; job.message = "正在停止，已读取内容会保留"; } return view(doc); }
   async function wait(doc) { await doc.defaultView[KEY]?.promise; return view(doc); }
+  async function batchCode(doc, request, options = {}) {
+    if (doc.location.href !== request.url) throw new Error("作业地址已改变");
+    const current = read(doc);
+    if (identity(current) !== identity({metadata: request.metadata})) throw new Error("作业身份已改变");
+    const target = wrongSourcePlan(current).targets.find(item => item.questionNumber === request.questionNumber && item.questionTitle === request.questionTitle);
+    if (!target) return {status: "skipped", reason: "当前页面已不满足最新未通过的编程题条件", blocks: []};
+    const job = {url: request.url, identity: identity(current), options: {pollMs: 180, stableMs: 700, loadTimeoutMs: 8500, closeTimeoutMs: 1800, ...options}, previousSignature: "", ownedDialog: null};
+    let outcome;
+    try { outcome = await captureOne(doc, job, target); }
+    catch (error) { outcome = {status: "failed", reason: error.message}; }
+    const closed = await closeOwned(doc, job, job.ownedDialog);
+    return {...outcome, questionNumber: target.questionNumber, questionTitle: target.questionTitle, blocks: outcome.blocks || [], closed};
+  }
+  async function captureBatch(doc, url, options = {}) {
+    if (doc.location.href !== url) return null;
+    let detail = Details.extractDocument(doc);
+    if (!detail.detected || !detail.metadata?.studentName || !detail.metadata.lessonTime || !detail.metadata.className) return null;
+    const original = identity(detail);
+    const clicked = new Set();
+    for (const target of detail.expandTargets.slice(0, 100)) {
+      if (doc.location.href !== url) return null;
+      const node = doc.querySelector(target.path);
+      if (!node?.isConnected || !visible(node) || flat(node.textContent) !== "展开") continue;
+      const control = node.closest("a,button,[role='button']") || node;
+      if (clicked.has(control) || control.disabled || control.getAttribute("aria-disabled") === "true") continue;
+      if (control.tagName === "BUTTON" && control.form && control.type !== "button") continue;
+      const href = control.getAttribute("href");
+      if (control.getAttribute("target") || (href && !/^(#|javascript:\s*(?:;|void\s*\(\s*0\s*\)\s*;?)?)$/i.test(href.trim()))) continue;
+      clicked.add(control);
+      node.click();
+    }
+    if (clicked.size) {
+      await sleep(doc, options.waitMs ?? 500);
+      detail = Details.extractDocument(doc);
+      if (doc.location.href !== url || identity(detail) !== original) throw new Error("展开题目后页面身份发生变化");
+    }
+    return {detail, plan: wrongSourcePlan(detail), remainingCollapsed: detail.expandTargets.length};
+  }
   return {start, status: view, stop, wait, open, resume, advance, supplement, reopen,
-    capture: doc => ({...Tables.extractDocument(doc), detail: read(doc)})};
+    capture: doc => ({...Tables.extractDocument(doc), detail: read(doc)}), wrongSourcePlan, batchCode, captureBatch};
 });

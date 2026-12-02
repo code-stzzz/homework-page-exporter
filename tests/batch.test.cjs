@@ -162,11 +162,18 @@ test("没有作业链接和行键时用姓名与课次定位，拒绝匹配到�
   assert.equal(clicks, 1);
 });
 
-function setupWorker(t, {makeList = (href, ids) => listPage(href, ids), savedJob} = {}) {
+function anonymousList(href, ids, total) {
+  return new JSDOM(`<main><table><tbody>${ids.map(() => "<tr><td>虚构学员</td></tr>").join("")}</tbody></table>
+    <table><tbody>${ids.map(id => `<tr><td><a data-fixture-id="${id}">批改作业</a></td></tr>`).join("")}</tbody></table>
+    <div>共 ${total} 条</div></main>`, {url: href});
+}
+
+function setupWorker(t, {makeList = (href, ids) => listPage(href, ids), savedJob, startUrl = url} = {}) {
   const store = new Map();
   if (savedJob) store.set(JSON.stringify("active"), savedJob);
   const pageLogs = [], sourceLogs = [], generated = [];
-  const tabs = new Map([[1, {id: 1, windowId: 9, url, status: "complete"}]]);
+  const tabs = new Map([[1, {id: 1, windowId: 9, url: startUrl, status: "complete"}]]);
+  const startScope = List.parseList(startUrl);
   let listener;
   const db = {
     transaction() {
@@ -216,6 +223,11 @@ function setupWorker(t, {makeList = (href, ids) => listPage(href, ids), savedJob
           if (call.includes(".scan(")) {
             return [{result: List.scan(dom.window.document, args[0])}];
           }
+          for (const link of dom.window.document.querySelectorAll("[data-fixture-id]")) {
+            link.addEventListener("click", () => {
+              tabs.get(2).url = new URL(detailPath(link.dataset.fixtureId), current).href;
+            });
+          }
           return [{result: List.openRow(dom.window.document, args[0])}];
         } finally { dom.window.close(); }
       }
@@ -237,10 +249,10 @@ function setupWorker(t, {makeList = (href, ids) => listPage(href, ids), savedJob
     indexedDB: { open() { const request = {}; setImmediate(() => { request.result = db; request.onsuccess(); }); return request; } }
   });
   const send = (action, fields = {}) => new Promise(resolve => {
-    listener({type: "homework-batch", action, windowId: 9, tabId: 1, key: scope.key, page: 1, ...fields}, {id: "test", url: "chrome-extension://test/popup.html"}, resolve);
+    listener({type: "homework-batch", action, windowId: 9, tabId: 1, key: startScope.key, page: startScope.page, ...fields}, {id: "test", url: "chrome-extension://test/popup.html"}, resolve);
   });
   async function done() {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 400; i++) {
       const response = await send("status");
       if (response.state && response.state.status !== "running") return response.state;
       await sleep(20);
@@ -330,4 +342,46 @@ test("升级后继续旧版停在零进度且缺少行键的批次，会重新�
   assert.equal(state.status, "complete");
   assert.equal(state.processed, 3);
   assert.deepEqual(worker.pageLogs.slice(0, 2), [1, 2]);
+});
+
+test("重试旧版 29 条全失败批次，跨两页点击无标识入口并取得 29 份详情", async t => {
+  const startUrl = url.replace("limit=2&", "limit=20&");
+  const scope = List.parseList(startUrl);
+  assert.equal(scope.limit, 20);
+  const ids = Array.from({length: 29}, (_, index) => 101 + index);
+  const queue = ids.map((_, index) => ({page: Math.floor(index / 20) + 1, index: index % 20, key: null, identity: null, target: null}));
+  const worker = setupWorker(t, {
+    startUrl,
+    makeList(href) {
+      const page = List.parseList(href).page;
+      return anonymousList(href, ids.slice((page - 1) * 20, page * 20), 29);
+    },
+    savedJob: {
+      id: "anonymous-29", windowId: 9, scope, mode: "all", phase: "read", status: "complete", expected: 29,
+      pages: [{page: 1, count: 20}, {page: 2, count: 9}], queue,
+      results: Object.fromEntries(queue.map((_, index) => [index, "failed"])), homeworks: {}
+    }
+  });
+  assert.equal((await worker.send("retry", {jobId: "anonymous-29"})).ok, true);
+  const state = await worker.done();
+  assert.equal(state.succeeded, 29);
+  assert.equal(state.failed, 0);
+  assert.match(state.message, /已采集 29\/29/);
+  const {batch} = await worker.send("export", {jobId: state.id});
+  assert.deepEqual(Array.from(batch.records, record => record.homeworkId), ids.map(String));
+  assert.ok(batch.records.every(record => record.detail && record.source.includes("homeworkId=")));
+});
+
+test("无标识入口在翻页期间重排时，按详情 ID 去重再遍历页面补齐", async t => {
+  const worker = setupWorker(t, {makeList(href, ids, visit) {
+    return anonymousList(href, visit >= 4 ? [...ids].reverse() : ids, 3);
+  }});
+  await worker.send("start", {mode: "all"});
+  const state = await worker.done();
+  assert.equal(state.succeeded, 2);
+  assert.equal(state.partial, 1);
+  assert.equal(state.duplicates, 0);
+  const {batch} = await worker.send("export", {jobId: state.id});
+  assert.deepEqual(Array.from(batch.records, record => record.homeworkId), ["11", "12", "13"]);
+  assert.deepEqual(worker.sourceLogs, [["12", 5]]);
 });

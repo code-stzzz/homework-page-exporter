@@ -56,8 +56,13 @@
       partial: statuses.filter(value => value === "partial").length,
       failed: statuses.filter(value => value === "failed").length,
       duplicates: statuses.filter(value => value === "duplicate").length,
+      retryable: retryIndexes(job).length,
       native: job.native
     };
+  }
+  function retryIndexes(job) {
+    return Object.entries(job.results).filter(([index, status]) =>
+      status === "partial" || status === "failed" || (status === "duplicate" && !job.queue[index].target)).map(([index]) => Number(index));
   }
   async function execute(tabId, world, func, args = [], documentId) {
     const target = documentId ? {tabId, documentIds: [documentId]} : {tabId};
@@ -111,12 +116,13 @@
       page++;
     }
   }
-  async function openDetail(job, item) {
+  async function openDetail(job, item, savedTarget) {
     const tabId = job.runner;
     const {result, documentId} = await listPage(job, item.page);
     checkTotal(job, result.total);
-    const opened = await execute(tabId, "ISOLATED", request => globalThis.HomeworkBatchList.openRow(document, request),
-      [{key: job.scope.key, page: item.page, total: job.expected, entry: item}], documentId);
+    const opened = savedTarget ? {target: savedTarget} : await execute(tabId, "ISOLATED", request => globalThis.HomeworkBatchList.openRow(document, request),
+      [{key: job.scope.key, page: item.page, total: job.expected, entry: item,
+        allowPosition: job.mode === "all" || (!item.key && !item.identity)}], documentId);
     if (opened?.total !== undefined) checkTotal(job, opened.total);
     if (opened?.target) await chrome.tabs.update(tabId, {url: opened.target.url});
     if (!opened?.target && !opened?.clicked) throw new Error(opened?.reason || "没有可用的作业详情入口");
@@ -124,14 +130,19 @@
       const tab = await chrome.tabs.get(tabId);
       const target = List.detailUrl(tab.url);
       if (!target || tab.status !== "complete") return null;
-      if (item.target && target.homeworkId !== item.target.homeworkId) throw new Error("详情作业 ID 与列表入口不一致");
+      const expectedId = (opened.target || item.target)?.homeworkId;
+      if (expectedId && target.homeworkId !== expectedId) throw new Error("详情作业 ID 与列表入口不一致");
       const [page] = await chrome.scripting.executeScript({target: {tabId}, world: "MAIN", files: parserFiles});
       const data = await execute(tabId, "MAIN", url => globalThis.HomeworkAutoSources.captureBatch(document, url), [target.url], page?.documentId);
-      return data ? {...data, ...target, documentId: page?.documentId} : null;
+      return data ? {...data, ...target, documentId: page?.documentId, positioned: opened.positioned} : null;
     });
   }
-  async function collect(job, item, index) {
-    const {detail, plan, homeworkId, url, documentId, remainingCollapsed} = await openDetail(job, item);
+  async function collect(job, item, index, existing) {
+    const saved = existing?.detail ? List.detailUrl(existing.source) : null;
+    const verified = saved && saved.homeworkId === existing.homeworkId ? saved : null;
+    const {detail, plan, homeworkId, url, documentId, remainingCollapsed, positioned} = await openDetail(job, item, verified);
+    if (positioned) item = {page: item.page, index: item.index};
+    else if (verified) item = existing.item;
     const previous = job.homeworks[homeworkId];
     if (previous !== undefined && previous !== index) {
       return {index, item, homeworkId, source: url, status: "duplicate", reason: "同一平台作业 ID 已处理"};
@@ -180,6 +191,7 @@
     };
   }
   async function generate(job) {
+    if (!Object.keys(job.homeworks).length) throw new Error("尚未采集到作业详情，请先重试异常作业");
     const result = await chrome.runtime.sendNativeMessage(NATIVE, {action: "generate", batch: await bundle(job)});
     if (!result?.ok) throw new Error(result?.error || "本机反馈程序未返回成功结果");
     return {state: "complete", directory: result.directory};
@@ -191,6 +203,32 @@
       if (List.parseList(tab.url)?.key === job.scope.key || List.detailUrl(tab.url)) await chrome.tabs.remove(job.runner);
     } catch { /* The runner may already have been closed by the user. */ }
     job.runner = null;
+  }
+  async function storeResult(job, record) {
+    if (record.homeworkId && record.detail) job.homeworks[record.homeworkId] = record.index;
+    job.results[record.index] = record.status;
+    await persist(job, record);
+  }
+  async function recoverPositions(job) {
+    if (job.mode !== "all") return;
+    const holes = Object.keys(job.results).map(Number).filter(index =>
+      job.results[index] === "duplicate" && !job.queue[index].target);
+    if (!holes.length) return;
+    job.message = "列表中有重复打开的作业，正在重新遍历当前筛选补齐";
+    await persist(job);
+    // Recheck each position at most once. A detail ID can fill only one slot.
+    for (const {page, index} of job.queue) {
+      if (!holes.length || job.cancelled) break;
+      let record;
+      try { record = await collect(job, {page, index}, holes[0]); }
+      catch (error) {
+        if (job.cancelled || error.scopeChanged) throw error;
+        continue;
+      }
+      if (!record.detail) continue;
+      await storeResult(job, record);
+      holes.shift();
+    }
   }
   async function run(job, retry) {
     running = job;
@@ -205,23 +243,23 @@
         if (job.cancelled) break;
         job.message = `正在读取第 ${index + 1} 份作业`;
         await persist(job);
+        const stored = retry ? await get([job.id, index]) : null;
         let record;
-        try { record = await collect(job, job.queue[index], index); }
+        try { record = await collect(job, job.queue[index], index, stored); }
         catch (error) {
           if (job.cancelled || error.scopeChanged) throw error;
           record = {index, item: job.queue[index], status: "failed", reason: error.message};
         }
-        if (record.homeworkId && record.detail) job.homeworks[record.homeworkId] = index;
-        // A retry that cannot reopen the page leaves the previous readable result intact.
-        const stored = retry && record.status === "failed" ? await get([job.id, index]) : null;
-        const resolved = stored?.detail ? {...stored, retryError: record.reason} : record;
-        job.results[index] = resolved.status;
-        await persist(job, resolved);
+        await storeResult(job, stored?.detail && !record.detail ? {...stored, retryError: record.reason} : record);
       }
+      if (!job.cancelled) await recoverPositions(job);
       job.status = job.cancelled ? "paused" : "complete";
-      job.message = job.cancelled ? "已暂停，保留当前进度" : "批次处理结束，请核对覆盖情况";
+      const coverage = Object.keys(job.homeworks).length;
+      job.message = job.cancelled ? "已暂停，保留当前进度"
+        : coverage < job.queue.length ? `已采集 ${coverage}/${job.queue.length} 份作业详情，请核对异常条目`
+          : `已采集 ${coverage}/${job.queue.length} 份作业详情`;
       await persist(job);
-      if (job.autoGenerate && job.status === "complete" && Object.keys(job.results).length) {
+      if (job.autoGenerate && job.status === "complete" && coverage) {
         try { job.native = await generate(job); }
         catch (error) { job.native = {state: "unavailable", error: error.message}; }
       }
@@ -268,7 +306,7 @@
     if (message.action === "resume" || message.action === "retry") {
       let indexes;
       if (message.action === "retry") {
-        indexes = Object.keys(job.results).filter(index => ["partial", "failed"].includes(job.results[index])).map(Number);
+        indexes = retryIndexes(job);
         if (!indexes.length) throw new Error("没有待重试的作业");
       } else {
         if (!["paused", "interrupted", "running"].includes(job.status)) throw new Error("当前批次无需续读");

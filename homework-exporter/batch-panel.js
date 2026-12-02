@@ -20,8 +20,9 @@ globalThis.HomeworkBatchPanel = (() => {
     const recoverable = ["paused", "interrupted"].includes(state?.status);
     $("batchPause").hidden = !running;
     $("batchResume").hidden = !recoverable;
-    $("batchRetry").hidden = !state || !state.partial && !state.failed || running;
-    for (const id of ["batchJson", "batchMarkdown", "batchGenerate"]) $(id).hidden = !state?.processed || running;
+    $("batchRetry").hidden = !state?.retryable || running;
+    for (const id of ["batchJson", "batchMarkdown"]) $(id).hidden = !state?.processed || running;
+    $("batchGenerate").hidden = running || !state || !state.succeeded && !state.partial;
     for (const id of ["batchPause", "batchResume", "batchRetry", "batchJson", "batchMarkdown", "batchGenerate"]) $(id).disabled = busy;
     if (!state) { $("batchStatus").textContent = ""; return; }
     const total = state.expected === null ? "待确认" : state.expected;
@@ -68,7 +69,11 @@ globalThis.HomeworkBatchPanel = (() => {
   }
 
   function rawMarkdown(batch) {
-    const output = ["# C++ 作业采集原始记录", "", `本批范围 ${format.format(batch.scope.startTime * 1000)} 至 ${format.format(batch.scope.endTime * 1000)}`, "", `处理 ${batch.records.length} / 本批计划 ${batch.planned} 条；列表共 ${batch.scope.siteTotal ?? "待确认"} 条。`, ""];
+    const captured = batch.records.filter(record => record.detail).length;
+    const failed = batch.records.filter(record => record.status === "failed").length;
+    const duplicates = batch.records.filter(record => record.status === "duplicate").length;
+    const output = ["# C++ 作业采集原始记录", "", `本批范围 ${format.format(batch.scope.startTime * 1000)} 至 ${format.format(batch.scope.endTime * 1000)}`, "",
+      `采集到作业详情 ${captured} / 本批计划 ${batch.planned} 份。失败 ${failed} 条，重复 ${duplicates} 条，列表共 ${batch.scope.siteTotal ?? "待确认"} 条。`, ""];
     for (const record of batch.records) {
       output.push(`## 采集条目 ${record.index + 1}`, "");
       if (record.reason) output.push(record.reason, "");

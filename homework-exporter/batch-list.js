@@ -158,7 +158,7 @@
     const {actions, ...result} = inspect(doc, request);
     return result;
   }
-  function openRow(doc, {key, page, total, entry}) {
+  function openRow(doc, {key, page, total, entry, allowPosition = false}) {
     const {actions, ...result} = inspect(doc, {key, page});
     if (result.total !== undefined && result.total !== total) return {total: result.total};
     if (!result.ready) return {reason: result.reason};
@@ -169,10 +169,12 @@
     const sameIdentity = entry.identity ? compatible.filter(row => row.identity === entry.identity) : [];
     const byKey = sameKey.length === 1 && (!entry.identity || !sameKey[0].identity || sameKey[0].identity === entry.identity);
     const matched = sameHomework.length === 1 ? sameHomework[0] : byKey ? sameKey[0] : sameIdentity.length === 1 ? sameIdentity[0] : null;
-    if (!matched || !actions[matched.index]?.isConnected) return {reason: "当前页无法唯一定位这份作业，可重试异常作业"};
-    if (matched.target) return {target: matched.target};
-    actions[matched.index].click();
-    return {clicked: true};
+    const positioned = !matched && !id && allowPosition;
+    const live = matched || (positioned ? result.entries[entry.index] : null);
+    if (!live || !actions[live.index]?.isConnected) return {reason: "当前页无法唯一定位这份作业，可重试异常作业"};
+    if (live.target) return {target: live.target, positioned};
+    actions[live.index].click();
+    return {clicked: true, positioned};
   }
   return {parseList, pageUrl, detailUrl, scan, openRow};
 });

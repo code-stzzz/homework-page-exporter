@@ -8,7 +8,9 @@
   const PATH = "/feedback/allHomeworks";
   const LIST = "table,[role='table'],[role='grid']";
   const ROW = "tr,[role='row']";
+  const CELL = "td,th,[role='cell'],[role='columnheader'],[role='gridcell']";
   const ACTION = /^(批改作业|查看作业|查看详情|查看批改|查看)$/.source;
+  const IDENTITY_COLUMNS = /^(学生姓名|学员姓名|单课名称|课程名称|上课时间|所属班级|提交时间)$/;
   const text = value => String(value || "").replace(/\s+/g, " ").trim();
 
   function parseList(value) {
@@ -71,8 +73,26 @@
     return {control, target};
   }
   function columnsOf(row) {
-    return [...row.children].filter(cell => cell.matches("td,th,[role='cell'],[role='columnheader'],[role='gridcell']"))
+    return [...row.children].filter(cell => cell.matches(CELL))
       .map(cell => text(cell.getAttribute("title") || cell.textContent));
+  }
+  function headingsOf(table) {
+    const header = table.querySelector("thead")
+      || table.closest(".ant-table-body,.ant-table-body-inner")?.previousElementSibling?.querySelector("thead");
+    return header?.rows.length === 1 ? columnsOf(header.rows[0]) : [];
+  }
+  function rowFields(row, cells, headings) {
+    const columns = [...row.children].filter(cell => cell.matches(CELL));
+    return cells.flatMap((value, index) => {
+      const cell = columns[index];
+      const label = text(cell.getAttribute("data-label") || cell.getAttribute("aria-label") || (headings.length === cells.length ? headings[index] : ""));
+      return value && IDENTITY_COLUMNS.test(label) ? [[label, value]] : [];
+    });
+  }
+  function identityOf(fields) {
+    const names = new Set(fields.filter(([label]) => /^(学生|学员)姓名$/.test(label)).map(([, value]) => value));
+    const other = fields.filter(([label]) => !/姓名$/.test(label));
+    return names.size === 1 && other.length ? JSON.stringify([[...names][0], [...new Set(other.map(field => JSON.stringify(field)))].sort()]) : null;
   }
   function inspect(doc, request) {
     const scope = parseList(doc.location.href);
@@ -81,29 +101,51 @@
     if (totals.length !== 1 || !Number.isSafeInteger(totals[0])) return {ready: false, reason: "等待作业列表的总条数"};
     const total = totals[0];
     const needed = Math.max(0, Math.min(scope.limit, total - (scope.page - 1) * scope.limit));
-    const sections = [...doc.querySelectorAll(LIST)].filter(visible).map(table => [...table.querySelectorAll(ROW)]
-      .filter(row => row.closest(LIST) === table && !row.closest("thead") && visible(row) && row.querySelector("td,[role='cell'],[role='gridcell']")));
-    if (total === 0 && !sections.some(rows => rows.some(actionFor))) {
-      return {ready: true, total, entries: [], sections: [], signature: "empty", gradingLabel: gradingLabel(doc)};
+    const sections = [...doc.querySelectorAll(LIST)].filter(visible).map(table => ({
+      table, rows: [...table.querySelectorAll(ROW)].filter(row => row.closest(LIST) === table && !row.closest("thead")
+        && visible(row) && row.querySelector("td,[role='cell'],[role='gridcell']"))
+    }));
+    if (total === 0 && !sections.some(({rows}) => rows.some(actionFor))) {
+      return {ready: true, total, entries: [], sections: [], gradingLabel: gradingLabel(doc)};
     }
-    const groups = sections.map(rows => rows.map(row => ({row, action: actionFor(row)})).filter(entry => entry.action)).filter(group => group.length);
+    const groups = sections.map(({rows}) => rows.map(row => ({row, action: actionFor(row)})).filter(entry => entry.action)).filter(group => group.length);
     const candidates = groups.filter(group => group.length === needed);
-    if (!needed || !candidates.length) return {ready: false, reason: `需要本页 ${needed} 个详情入口，当前可识别 ${Math.max(0, ...groups.map(group => group.length))} 个`};
+    if (!needed || !candidates.length) return {ready: false, total, reason: `需要本页 ${needed} 个详情入口，当前可识别 ${Math.max(0, ...groups.map(group => group.length))} 个`};
     const stableIds = group => group.map(({row, action}) => action.target?.homeworkId || rowKey(row));
     const primary = candidates[0];
     const ids = stableIds(primary);
-    if (candidates.length > 1 && (!ids.every(Boolean) || new Set(ids).size !== ids.length
-      || candidates.some(group => JSON.stringify(stableIds(group)) !== JSON.stringify(ids)))) {
-      return {ready: false, reason: "检测到多个无法对齐的作业操作表"};
+    const idSet = new Set(ids);
+    if (candidates.length > 1 && (!ids.every(Boolean) || idSet.size !== ids.length
+      || candidates.some(group => new Set(stableIds(group).filter(id => idSet.has(id))).size !== idSet.size))) {
+      return {ready: false, total, reason: "检测到多个无法对齐的作业操作表"};
     }
-    const parts = sections.filter(rows => rows.length === needed).map(rows => rows.map(row => ({key: rowKey(row), cells: columnsOf(row)})));
-    const entries = primary.map(({row, action}, index) => {
-      const key = rowKey(row);
-      const matched = key ? parts.flatMap(part => part.filter(item => item.key === key).map(item => item.cells)) : [];
-      return {index, key, label: text([...new Set(matched.flat())].filter(cell => !new RegExp(ACTION).test(cell)).join(" · ")).slice(0, 400), target: action.target};
+    const parts = sections.filter(({rows}) => rows.length === needed).map(({table, rows}) => {
+      const headings = headingsOf(table);
+      return {table, rows: rows.map(row => {
+        const cells = columnsOf(row);
+        return {key: rowKey(row), cells, fields: rowFields(row, cells, headings)};
+      })};
     });
-    const signature = JSON.stringify([total, parts, entries.map(({key, target}) => [key, target?.homeworkId])]);
-    return {ready: true, total, entries, sections: parts, signature, gradingLabel: gradingLabel(doc), actions: primary.map(entry => entry.action.control)};
+    const actionTable = primary[0].row.closest(LIST);
+    const grid = actionTable.closest(".ant-table");
+    const rows = primary.map(({row, action}, index) => {
+      const key = rowKey(row);
+      const matched = parts.flatMap(part => {
+        const matches = key ? part.rows.filter(item => item.key === key) : [];
+        if (matches.length === 1) return matches;
+        const aligned = part.table === actionTable || (grid && part.table.closest(".ant-table") === grid && part.rows.every(item => !item.key));
+        return aligned ? [part.rows[index]] : [];
+      });
+      const label = [...new Set(matched.flatMap(item => item.cells))].filter(cell => !new RegExp(ACTION).test(cell)).join(" · ").slice(0, 400);
+      return {index, key, label, identity: identityOf(matched.flatMap(item => item.fields)), target: action.target};
+    });
+    const entries = rows.map(entry => ({
+      ...entry,
+      key: entry.key && rows.filter(row => row.key === entry.key).length === 1 ? entry.key : null,
+      identity: entry.identity && rows.filter(row => row.identity === entry.identity).length === 1 ? entry.identity : null
+    }));
+    return {ready: true, total, entries, sections: parts.map(part => part.rows.map(({key, cells}) => ({key, cells}))),
+      gradingLabel: gradingLabel(doc), actions: primary.map(entry => entry.action.control)};
   }
   function gradingLabel(doc) {
     for (const radio of doc.querySelectorAll("input[type='radio']:checked,[role='radio'][aria-checked='true']")) {
@@ -116,13 +158,20 @@
     const {actions, ...result} = inspect(doc, request);
     return result;
   }
-  function openRow(doc, {key, page, signature, index}) {
+  function openRow(doc, {key, page, total, entry}) {
     const {actions, ...result} = inspect(doc, {key, page});
-    if (!result.ready || result.signature !== signature) throw new Error("列表内容已刷新或顺序已改变，暂停以免串作业");
-    const entry = result.entries[index];
-    if (!entry || !actions[index]?.isConnected) throw new Error("作业详情入口已变化");
-    if (entry.target) return {target: entry.target};
-    actions[index].click();
+    if (result.total !== undefined && result.total !== total) return {total: result.total};
+    if (!result.ready) return {reason: result.reason};
+    const id = entry.target?.homeworkId;
+    const sameHomework = id ? result.entries.filter(row => row.target?.homeworkId === id) : [];
+    const compatible = result.entries.filter(row => !id || !row.target || row.target.homeworkId === id);
+    const sameKey = entry.key ? compatible.filter(row => row.key === entry.key) : [];
+    const sameIdentity = entry.identity ? compatible.filter(row => row.identity === entry.identity) : [];
+    const byKey = sameKey.length === 1 && (!entry.identity || !sameKey[0].identity || sameKey[0].identity === entry.identity);
+    const matched = sameHomework.length === 1 ? sameHomework[0] : byKey ? sameKey[0] : sameIdentity.length === 1 ? sameIdentity[0] : null;
+    if (!matched || !actions[matched.index]?.isConnected) return {reason: "当前页无法唯一定位这份作业，可重试异常作业"};
+    if (matched.target) return {target: matched.target};
+    actions[matched.index].click();
     return {clicked: true};
   }
   return {parseList, pageUrl, detailUrl, scan, openRow};

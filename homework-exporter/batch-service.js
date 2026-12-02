@@ -7,9 +7,11 @@
   let database;
   let running;
   let starting = false;
-  async function fingerprint(value) {
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-    return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  function checkTotal(job, total) {
+    if (job.expected === null || job.expected === total) return;
+    const error = new Error(`当前筛选的总条数从 ${job.expected} 条变为 ${total} 条，请重新确认范围`);
+    error.scopeChanged = true;
+    throw error;
   }
 
   function openStore() {
@@ -94,12 +96,12 @@
     let page = job.mode === "sample" ? job.scope.page : job.pages.length + 1;
     while (!job.cancelled) {
       const {result} = await listPage(job, page);
-      if (job.expected !== null && job.expected !== result.total) throw new Error("页面总条数变化，需按新筛选重新核对");
+      checkTotal(job, result.total);
       job.expected = result.total;
       job.gradingLabel ||= result.gradingLabel;
       const entries = job.mode === "sample" ? result.entries.slice(job.sampleRow - 1, job.sampleRow) : result.entries;
       if (job.mode === "sample" && result.total && !entries.length) throw new Error("选择的样本行不在当前页");
-      job.pages.push({page, count: result.entries.length, signature: await fingerprint(result.signature), sections: job.mode === "sample" ? [] : result.sections});
+      job.pages.push({page, count: result.entries.length, sections: job.mode === "sample" ? [] : result.sections});
       job.queue.push(...entries.map(entry => ({...entry, page})));
       job.message = `已确认 ${job.pages.length} 页，找到 ${job.queue.length} 个待处理入口`;
       const last = job.mode === "sample" || page >= Math.max(1, Math.ceil(result.total / job.scope.limit));
@@ -112,16 +114,12 @@
   async function openDetail(job, item) {
     const tabId = job.runner;
     const {result, documentId} = await listPage(job, item.page);
-    const original = job.pages.find(page => page.page === item.page);
-    if (await fingerprint(result.signature) !== original.signature) {
-      const error = new Error("筛选结果已改变，需重新确认范围");
-      error.scopeChanged = true;
-      throw error;
-    }
+    checkTotal(job, result.total);
     const opened = await execute(tabId, "ISOLATED", request => globalThis.HomeworkBatchList.openRow(document, request),
-      [{key: job.scope.key, page: item.page, signature: result.signature, index: item.index}], documentId);
+      [{key: job.scope.key, page: item.page, total: job.expected, entry: item}], documentId);
+    if (opened?.total !== undefined) checkTotal(job, opened.total);
     if (opened?.target) await chrome.tabs.update(tabId, {url: opened.target.url});
-    if (!opened?.target && !opened?.clicked) throw new Error("没有可用的作业详情入口");
+    if (!opened?.target && !opened?.clicked) throw new Error(opened?.reason || "没有可用的作业详情入口");
     return until(job, async () => {
       const tab = await chrome.tabs.get(tabId);
       const target = List.detailUrl(tab.url);
@@ -272,7 +270,14 @@
       if (message.action === "retry") {
         indexes = Object.keys(job.results).filter(index => ["partial", "failed"].includes(job.results[index])).map(Number);
         if (!indexes.length) throw new Error("没有待重试的作业");
-      } else if (!["paused", "interrupted", "running"].includes(job.status)) throw new Error("当前批次无需续读");
+      } else {
+        if (!["paused", "interrupted", "running"].includes(job.status)) throw new Error("当前批次无需续读");
+        if (!Object.keys(job.results).length && job.pages.some(page => page.signature) && job.queue.some(item => !item.target && !item.key)) {
+          job.phase = "discover";
+          job.pages = [];
+          job.queue = [];
+        }
+      }
       job.cancelled = false;
       void run(job, indexes).catch(console.error);
       return {state: publicState(job)};

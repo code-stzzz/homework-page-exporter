@@ -97,7 +97,7 @@ function listPage(href, ids, total = 3) {
     <div class="ant-pagination-total-text">共 ${total} 条</div></main>`, {url: href});
 }
 
-test("分表固定列按行键导出，两页数量与当前筛选一致，列表变化时拒绝打开", t => {
+test("固定列重新排序及表格文字变化时，按作业 ID 打开已确认的入口", t => {
   const dom = listPage(url, [11, 12]);
   t.after(() => dom.window.close());
   const doc = dom.window.document;
@@ -105,9 +105,13 @@ test("分表固定列按行键导出，两页数量与当前筛选一致，列�
   assert.deepEqual(first.entries.map(row => row.target.homeworkId), ["11", "12"]);
   assert.match(first.entries[1].label, /虚构12.*示例C\+\+/);
   assert.equal(first.gradingLabel, "待批改");
-  assert.equal(List.openRow(doc, {...scope, signature: first.signature, index: 1}).target.homeworkId, "12");
   doc.querySelector("td").textContent = "页面刷新";
-  assert.throws(() => List.openRow(doc, {...scope, signature: first.signature, index: 1}), /内容已刷新/);
+  const actions = doc.querySelector("table:last-of-type tbody");
+  actions.prepend(actions.lastElementChild);
+  const request = {...scope, total: first.total, entry: first.entries[1]};
+  assert.equal(List.openRow(doc, request).target.homeworkId, "12");
+  doc.querySelector(".ant-pagination-total-text").textContent = "共 4 条";
+  assert.deepEqual(List.openRow(doc, request), {total: 4});
   assert.equal(List.parseList(url.replace("subjectType=3", "subjectType=2")), null);
   assert.equal(List.detailUrl("https://other.example" + detailPath(11)), null);
 });
@@ -122,7 +126,9 @@ test("无 href 的平台操作使用唯一页面入口，拒绝会提交表单�
   link.addEventListener("click", () => clicked++);
   const ready = List.scan(doc, scope);
   assert.equal(ready.ready, true);
-  assert.equal(List.openRow(doc, {...scope, signature: ready.signature, index: 0}).clicked, true);
+  const actions = link.closest("tbody");
+  actions.prepend(actions.lastElementChild);
+  assert.equal(List.openRow(doc, {...scope, total: ready.total, entry: ready.entries[0]}).clicked, true);
   assert.equal(clicked, 1);
   link.href = "https://unrelated.example/";
   assert.equal(List.scan(doc, scope).ready, false);
@@ -130,8 +136,35 @@ test("无 href 的平台操作使用唯一页面入口，拒绝会提交表单�
   assert.equal(List.scan(doc, scope).ready, false);
 });
 
-function setupWorker(t) {
+test("没有作业链接和行键时用姓名与课次定位，拒绝匹配到两条相同记录", t => {
+  const dom = new JSDOM(`<div class="ant-table">
+    <table><thead><tr><th>学生姓名</th><th>单课名称</th><th>批改状态</th></tr></thead><tbody>
+    <tr><td>虚构甲</td><td>循环练习</td><td>待批改</td></tr><tr><td>虚构乙</td><td>分支练习</td><td>待批改</td></tr>
+    </tbody></table><table><tbody>
+    <tr><td><a>批改作业</a></td></tr><tr><td><a>批改作业</a></td></tr>
+    </tbody></table></div><div>共 2 条</div>`, {url});
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  const [details, operations] = doc.querySelectorAll("tbody");
+  const first = List.scan(doc, scope);
+  const request = {...scope, total: first.total, entry: first.entries[0]};
+  let clicks = 0;
+  operations.querySelector("a").addEventListener("click", () => clicks++);
+  details.firstElementChild.lastElementChild.textContent = "已加载";
+  details.prepend(details.lastElementChild);
+  operations.prepend(operations.lastElementChild);
+  assert.equal(List.openRow(doc, request).clicked, true);
+  details.firstElementChild.innerHTML = details.lastElementChild.innerHTML;
+  assert.match(List.openRow(doc, request).reason, /无法唯一定位/);
+  const ambiguous = List.scan(doc, scope).entries[0];
+  details.firstElementChild.firstElementChild.textContent = "另一个学员";
+  assert.match(List.openRow(doc, {...request, entry: ambiguous}).reason, /无法唯一定位/);
+  assert.equal(clicks, 1);
+});
+
+function setupWorker(t, {makeList = (href, ids) => listPage(href, ids), savedJob} = {}) {
   const store = new Map();
+  if (savedJob) store.set(JSON.stringify("active"), savedJob);
   const pageLogs = [], sourceLogs = [], generated = [];
   const tabs = new Map([[1, {id: 1, windowId: 9, url, status: "complete"}]]);
   let listener;
@@ -177,10 +210,10 @@ function setupWorker(t) {
       const current = tabs.get(2).url;
       if (call.includes("HomeworkBatchList")) {
         const page = List.parseList(current).page;
-        const dom = listPage(current, page === 1 ? [11, 12] : [13]);
+        if (call.includes(".scan(")) pageLogs.push(page);
+        const dom = makeList(current, page === 1 ? [11, 12] : [13], pageLogs.length);
         try {
           if (call.includes(".scan(")) {
-            pageLogs.push(page);
             return [{result: List.scan(dom.window.document, args[0])}];
           }
           return [{result: List.openRow(dom.window.document, args[0])}];
@@ -242,4 +275,59 @@ test("单样本只出一份，导出包不带同页其他学生的原始行", as
   const {batch} = await worker.send("export", {jobId: done.id});
   assert.equal(batch.records[0].homeworkId, "12");
   assert.doesNotMatch(JSON.stringify(batch), /虚构11/);
+});
+
+test("发现两页后返回列表，显示文字、行顺序与固定列变化仍能采集全部作业", async t => {
+  const worker = setupWorker(t, {makeList(href, ids, visit) {
+    const dom = listPage(href, visit > 2 ? [...ids].reverse() : ids);
+    if (visit > 2) {
+      const doc = dom.window.document;
+      doc.querySelector("table").remove();
+      doc.querySelector("td").textContent = "动态状态";
+    }
+    return dom;
+  }});
+  await worker.send("start", {mode: "all"});
+  const state = await worker.done();
+  assert.equal(state.status, "complete");
+  assert.equal(state.processed, 3);
+  assert.equal(state.duplicates, 0);
+  const {batch} = await worker.send("export", {jobId: state.id});
+  assert.deepEqual(Array.from(batch.records, record => record.homeworkId), ["11", "12", "13"]);
+});
+
+test("同一筛选的总条数实际变化时暂停，点击继续仍保留已确认的范围", async t => {
+  const worker = setupWorker(t, {makeList(href, ids, visit) { return listPage(href, ids, visit > 2 ? 4 : 3); }});
+  await worker.send("start", {mode: "all"});
+  const state = await worker.done();
+  assert.equal(state.status, "interrupted");
+  assert.equal(state.processed, 0);
+  assert.match(state.message, /从 3 条变为 4 条/);
+  await worker.send("resume", {jobId: state.id});
+  assert.equal((await worker.done()).status, "interrupted");
+});
+
+test("行被另一份作业替换但总数未变时，记录异常并继续剩余作业", async t => {
+  const worker = setupWorker(t, {makeList(href, ids, visit) {
+    return listPage(href, visit > 2 ? ids.map(id => id === 11 ? 99 : id) : ids);
+  }});
+  await worker.send("start", {mode: "all"});
+  const state = await worker.done();
+  assert.equal(state.status, "complete");
+  assert.equal(state.failed, 1);
+  const {batch} = await worker.send("export", {jobId: state.id});
+  assert.match(batch.records[0].reason, /无法唯一定位/);
+  assert.deepEqual(Array.from(batch.records.slice(1), record => record.homeworkId), ["12", "13"]);
+});
+
+test("升级后继续旧版停在零进度且缺少行键的批次，会重新核对原筛选再读取", async t => {
+  const worker = setupWorker(t, {savedJob: {
+    id: "legacy", windowId: 9, scope, mode: "all", phase: "read", status: "interrupted", expected: 3,
+    pages: [{page: 1, signature: "old"}], queue: [{page: 1, index: 0, key: null, target: null}], results: {}, homeworks: {}
+  }});
+  assert.equal((await worker.send("resume", {jobId: "legacy"})).ok, true);
+  const state = await worker.done();
+  assert.equal(state.status, "complete");
+  assert.equal(state.processed, 3);
+  assert.deepEqual(worker.pageLogs.slice(0, 2), [1, 2]);
 });

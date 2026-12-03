@@ -9,6 +9,7 @@
   const escape = value => String(value).replace(/\\/g, "\\\\").replace(/[\[\]`*_<>|]/g, "\\$&");
   const SKIP = "script,style,template,noscript,svg,canvas,nav,aside,[role='navigation']";
   const CODE = "pre,.hljs,.CodeMirror,.CodeMirror-code,.ace_editor,.ace_text-layer,.monaco-editor,.view-lines,.cm-content,.ql-code-block-container,.code-block,.source-code,.sourceCode,.code-content,[data-code-block],[class*='language-']";
+  const EDITOR = ".CodeMirror,.ace_editor,.monaco-editor,.cm-editor";
   const DIALOG = "[role='dialog'],dialog[open],.el-dialog__wrapper,.el-dialog,.el-message-box,.ant-modal,.ivu-modal,.v-dialog,.layui-layer";
   const UI = /^(展开|收起|保存|返回|查看源码|历史答题记录)$/;
   const FIELDS = {
@@ -110,8 +111,8 @@
     const attempts = [];
     for (const label of ["首次答题结果", "最新答题结果"]) {
       const anchor = labels.filter(node => flat(rawText(node)) === label).sort((a, b) => a.childElementCount - b.childElementCount)[0];
-      if (!anchor) continue;
-      let row = anchor.parentElement;
+      const inlineLabel = labels.find(node => flat([...node.childNodes].filter(child => child.nodeType === 3).map(rawText).join(" ")) === label && node.childElementCount);
+      let row = anchor?.parentElement || inlineLabel;
       for (let i = 0; row && i < 3; i++, row = row.parentElement) {
         if (flat(rawText(row)).length > 200 || flat(rawText(row)).includes(label === "首次答题结果" ? "最新答题结果" : "首次答题结果")) break;
         const numbered = [...row.querySelectorAll("*")].filter(node => visible(node) && /^\d+$/.test(flat(rawText(node))) && ![...node.children].some(child => /^\d+$/.test(flat(rawText(child)))));
@@ -125,14 +126,17 @@
       }
     }
 
-    const titlePattern = /^(?:进阶训练|强化训练|基础训练|拓展训练|随堂练习|课后练习|题目|练习)\s*\d+/;
+    const titlePattern = /^(?:进阶训练|强化训练|基础训练|拓展训练|随堂练习|课后练习|课后选择|题目|练习)\s*\d+/;
     const titleAnchors = labels.filter(node => titlePattern.test(flat(rawText(node))) && ![...node.children].some(child => titlePattern.test(flat(rawText(child)))));
     const cardSelector = "article,section,li,[data-question-id],[data-task-id],.question-item,.homework-item,[class*='questionItem'],[class*='homeworkItem'],[class*='question-detail']";
     const typePattern = /单选题|多选题|判断题|填空题|编程题|简答题|创作题/;
-    const numberedPrefix = /^\s*(\d{1,3})\s*[.、．]\s*((?:非必做|必做|选做|选学|拓展)\s*)?(单选题|多选题|判断题|填空题|编程题|简答题|创作题)(?:\s|$)/;
+    const numberedPrefix = /^\s*(\d{1,3})\s*[.、．]\s*((?:非必做|必做|选做|选学|拓展)\s*)?(单选题|多选题|判断题|填空题|编程题|简答题|创作题)(?:\s*[-－—]\s*(?:有序|无序))?/;
     const numbered = node => flat(rawText(node)).match(numberedPrefix);
-    const typedHeaders = labels.filter(node => numbered(node) && !dialogs.some(dialog => dialog.contains(node))
-      && ![...node.children].some(child => numbered(child)?.[1] === numbered(node)[1]));
+    const typedHeaders = elements.filter(node => {
+      if (!root.contains(node) || node.closest(DIALOG)) return false;
+      const match = numbered(node);
+      return match && ![...node.children].some(child => numbered(child)?.[1] === match[1]);
+    });
     const headers = new Map();
     for (const header of typedHeaders) {
       const match = numbered(header);
@@ -245,24 +249,38 @@
     const sourceCodeBlocks = [];
     for (const [dialogIndex, dialog] of dialogs.entries()) {
       const titleNode = dialog.querySelector(".el-dialog__title,.el-message-box__title,.ant-modal-title,.ivu-modal-header,[role='heading'],h1,h2,h3");
-      const title = flat(rawText(titleNode || dialog)).slice(0, 160);
+      const labelledBy = (dialog.getAttribute("aria-labelledby") || "").split(/\s+/).map(id => doc.getElementById(id)).filter(Boolean);
+      const label = dialog.getAttribute("aria-label") || labelledBy.map(rawText).join(" ");
+      const leadingLabel = [...dialog.childNodes].map(node => node.nodeType === 3 || !node.matches?.(CODE) ? flat(rawText(node)) : "")
+        .find(value => /^(?:查看源码|学生源码|学生代码|提交代码|查看参考答案|参考答案|答案解析)(?:$|\s*(?:[·：:]|第\s*\d+\s*题))/.test(value) && value.length < 90);
+      const title = flat(titleNode ? rawText(titleNode) : label || leadingLabel).slice(0, 160);
       const sourceKind = /参考|解析|标准答案/.test(title) ? "reference" : /源码|学生代码|提交代码/.test(title) ? "student" : "unknown";
-      const matches = questions.filter(question => title.includes(question.title) || new RegExp(`第\\s*${question.number}\\s*题`).test(title));
+      const explicitNumber = Number(title.match(/第\s*(\d+)\s*题/)?.[1]) || null;
+      const matches = questions.filter(question => explicitNumber ? question.number === explicitNumber : title.includes(question.title));
       const matched = matches.length === 1 ? matches[0] : null;
+      const controls = [...dialog.querySelectorAll("button,span,div,[role='status']")].filter(node => visible(node) && !node.closest(CODE))
+        .map(node => flat(rawText(node)));
+      const submissionViewer = controls.some(text => /^版本\s*\d+$/.test(text))
+        && controls.some(text => /^(?:已通过|未通过|通过部分|编译错误|运行错误|答案错误|超时|未完成)$/.test(text));
       let found = 0;
       function collect(container, framePath = "", depth = 0) {
-        const selectors = CODE + ",code,textarea";
-        const candidates = [...container.querySelectorAll(selectors)].filter(node => visible(node) && !node.matches(".ace_text-input,.CodeMirror textarea,.monaco-editor textarea"));
+        const selectors = [CODE, EDITOR, "code", "textarea"].join(",");
+        const candidates = [...container.querySelectorAll(selectors)].filter(node => visible(node)
+          && !node.matches(".ace_text-input,.CodeMirror textarea,.monaco-editor textarea")
+          && (node.matches(EDITOR) || !node.querySelector(EDITOR)));
         const blocks = candidates.filter(node => !candidates.some(other => other !== node && other.contains(node)));
         for (const node of blocks) {
           const model = editorValues.get(framePath + pathOf(node));
           const text = model?.text || codeText(node);
           if (!text.trim()) continue;
-          if (node.tagName === "TEXTAREA" && !/源码|代码/.test(title)) continue;
-          const virtual = node.matches(".CodeMirror,.ace_editor,.monaco-editor,.view-lines,.cm-content");
+          if (node.tagName === "TEXTAREA" && !/源码|代码/.test(title) && !(submissionViewer && node.readOnly)) continue;
+          const virtual = node.matches(EDITOR + ",.CodeMirror-code,.ace_text-layer,.view-lines,.cm-content");
           const complete = model ? model.complete !== false : !virtual;
           const clipped = text.length > 500000;
-          sourceCodeBlocks.push({text: text.slice(0, 500000), language: language(node) || (/#include\s*<|\b(?:cout|cin)\s*(?:<<|>>)/.test(text) ? "cpp" : ""), sourceKind, dialogTitle: title || "未标注标题的代码弹窗", dialogIndex, questionNumber: matched?.number || null, questionTitle: matched?.title || "", association: matched ? "弹窗标题对应题目" : "题目未确认，请老师选择", method: model?.kind || (virtual ? "编辑器当前已渲染的行" : node.tagName === "TEXTAREA" ? "源码文本框完整值" : "页面文本代码容器"), complete: complete && !clipped});
+          sourceCodeBlocks.push({text: text.slice(0, 500000), language: language(node) || (/#include\s*<|\b(?:cout|cin)\s*(?:<<|>>)/.test(text) ? "cpp" : ""),
+            sourceKind, dialogTitle: title || "未标注标题的代码弹窗", dialogIndex, explicitNumber, submissionViewer,
+            questionNumber: matched?.number || null, questionTitle: matched?.title || "", association: matched ? "弹窗标题对应题目" : "题目未确认，请老师选择",
+            method: model?.kind || (virtual ? "编辑器当前已渲染的行" : node.tagName === "TEXTAREA" ? "源码文本框完整值" : "页面文本代码容器"), complete: complete && !clipped});
           found++;
         }
         for (const frame of container.querySelectorAll("iframe")) {

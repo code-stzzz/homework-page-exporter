@@ -87,6 +87,11 @@
     }
     return {link};
   }
+  function locateTarget(targets, item) {
+    const matches = targets.filter(target => item.questionNumber ? target.questionNumber === item.questionNumber
+      : target.path === item.path && target.questionTitle === item.questionTitle);
+    return matches.length === 1 ? matches[0] : null;
+  }
   function open(doc, request) {
     if (doc.location.href !== request.url) throw new Error("作业页已切换，请为当前学生重新打开手动补充窗口");
     if (doc.defaultView[KEY]?.running) throw new Error("请先停止逐题读取，再手动打开源码");
@@ -105,13 +110,14 @@
     if (dialogs(doc).length) throw new Error("出现了其他弹窗，已停止；请先关闭弹窗再重新读取");
     const current = read(doc);
     if (identity(current) !== job.identity) throw new Error("学生或课次信息变化，已停止，防止源码归错学生");
-    if (job.options.wrongOnly && !wrongSourcePlan(current).targets.some(target => target.path === item.path && target.questionNumber === item.questionNumber)) {
+    const freshTarget = locateTarget(job.options.wrongOnly ? wrongSourcePlan(current).targets : current.sourceTargets, item);
+    if (!freshTarget && job.options.wrongOnly) {
       return {status: "skipped", reason: "本题已不满足最新未通过的编程题条件，未打开源码"};
     }
-    const freshTarget = current.sourceTargets.find(target => target.path === item.path && target.questionNumber === item.questionNumber && target.questionTitle === item.questionTitle);
     if (!freshTarget) throw new Error("本题源码入口已变化，请重新采集当前页面");
-    const {link, error} = sourceLink(doc, item);
+    const {link, error} = sourceLink(doc, freshTarget);
     if (error) return {status: "failed", reason: error};
+    Object.assign(item, freshTarget);
     const before = new Map(dialogs(doc, false).map(dialog => [dialog, rawCode(dialog)]));
     let active = null, candidate = null, stableText = "", stableSince = 0, emptySeen = false, fresh = false;
     {
@@ -126,8 +132,18 @@
           if (loading(active)) { emptySeen = true; candidate = null; stableSince = 0; await sleep(doc, job.options.pollMs); continue; }
           const detail = read(doc);
           if (identity(detail) !== job.identity) throw new Error("学生或课次已变化，已停止读取");
-          const blocks = detail.sourceCodeBlocks.filter(block => block.sourceKind !== "reference" && (block.sourceKind === "student" || (item.questionNumber && block.questionNumber === item.questionNumber)) && block.text.trim() && !/^(?:加载中|正在加载|loading|暂无源码|暂无代码|暂无提交|未提交|无代码)[.。…\s!！]*$/i.test(flat(block.text)));
-          if (!blocks.length) { emptySeen = true; candidate = null; stableSince = 0; }
+          const blocks = detail.sourceCodeBlocks.filter(block => {
+            const number = block.explicitNumber || block.questionNumber;
+            const placeholder = /^(?:加载中|正在加载|loading|暂无源码|暂无代码|暂无提交|未提交|无代码)[.。…\s!！]*$/i.test(flat(block.text));
+            return block.sourceKind !== "reference" && (!number || !item.questionNumber || number === item.questionNumber)
+              && (block.sourceKind === "student" || (item.questionNumber && (number === item.questionNumber || block.submissionViewer)))
+              && block.text.trim() && !placeholder;
+          });
+          if (!blocks.length) {
+            if (!detail.sourceCodeBlocks.length && !rawCode(active)) emptySeen = true;
+            candidate = null;
+            stableSince = 0;
+          }
           else {
             const key = signature(blocks);
             const raw = rawCode(active);
@@ -138,7 +154,9 @@
             if (key !== stableText) { stableText = key; stableSince = Date.now(); }
             candidate = blocks;
             if (fresh && Date.now() - stableSince >= job.options.stableMs) {
-              const assigned = blocks.map(block => ({...block, sourceKind: "student", questionNumber: item.questionNumber, questionTitle: item.questionNumber ? item.questionTitle : "", association: item.questionNumber ? "按本题“查看源码”入口逐题采集" : "入口未能可靠识别题号，请老师核对", collectedAt: new Date().toISOString()}));
+              const assigned = blocks.map(block => ({...block, sourceKind: "student", questionNumber: freshTarget.questionNumber,
+                questionTitle: freshTarget.questionNumber ? freshTarget.questionTitle : "", association: freshTarget.questionNumber
+                  ? "按本题“查看源码”入口逐题采集" : "入口未能可靠识别题号，请老师核对", collectedAt: new Date().toISOString()}));
               job.previousSignature = key;
               return {status: assigned.every(block => block.complete) ? "success" : "partial", reason: assigned.every(block => block.complete) ? "已取得源码文本，请核对" : "仅取得部分代码，请核对完整性", blocks: assigned};
             }
@@ -229,11 +247,17 @@
     } catch (error) { job.status = job.cancelled ? "stopped" : "interrupted"; job.message = error.message; job.running = false; checkpoint(job); }
     return view(doc);
   }
-  function start(doc, options = {}) {
+  function start(doc, options = {}, expandedDetail) {
     const previous = doc.defaultView[KEY];
     if (previous?.running && previous.url === doc.location.href) return view(doc);
     if (dialogs(doc).length) throw new Error("请先关闭当前页面已有的弹窗，再开始逐题读取源码");
-    const detail = read(doc);
+    if (options.expandQuestions) {
+      return captureBatch(doc, doc.location.href).then(result => {
+        if (!result) throw new Error("请等待学生作业详情载入后再试");
+        return start(doc, {...options, expandQuestions: false}, result.detail);
+      });
+    }
+    const detail = expandedDetail || read(doc);
     if (!detail.detected || !detail.metadata?.studentName) throw new Error("请在单个学生的作业详情页使用逐题读取，并确认页面显示学生姓名");
     const selection = options.wrongOnly ? wrongSourcePlan(detail) : {targets: detail.sourceTargets || [], unresolved: []};
     const discovered = selection.targets.length;
@@ -252,16 +276,19 @@
     const live = doc.defaultView[KEY];
     if (live?.id === saved.id && live.url === doc.location.href && live.identity === expected) return live;
     if (live?.running) throw new Error("当前作业页已有读取任务");
-    const targets = saved.cursor < saved.items.length ? read(doc).sourceTargets : [];
+    const current = saved.cursor < saved.items.length ? read(doc) : null;
+    const targets = current?.sourceTargets || [];
     const items = saved.items.map((item, index) => {
       if (index < saved.cursor) return {...item};
-      const matches = targets.filter(target => target.questionNumber === item.questionNumber && target.questionTitle === item.questionTitle);
-      if (!item.questionNumber || matches.length !== 1 || saved.items.slice(saved.cursor).filter(other => other.questionNumber === item.questionNumber && other.questionTitle === item.questionTitle).length !== 1) {
+      const match = locateTarget(targets, item);
+      if (!item.questionNumber || !match || saved.items.slice(saved.cursor).filter(other => other.questionNumber === item.questionNumber).length !== 1) {
         throw new Error(`无法在当前网页唯一对应 ${item.questionTitle}，已保留原草稿`);
       }
-      return {...item, path: matches[0].path};
+      return {...item, ...match};
     });
-    const restored = {id: saved.id, startedAt: saved.startedAt, url: doc.location.href, identity: expected, stepped: true, cursor: saved.cursor, status: saved.status, message: saved.message, waitingIndex: saved.pendingManual ? Number(saved.pendingManual.itemId) : undefined, running: false, cancelled: false, options: {pollMs: 200, stableMs: 1000, loadTimeoutMs: 12000, closeTimeoutMs: 2500, betweenMs: 400, wrongOnly: saved.wrongOnly}, discovered: saved.discovered, items, blocks: saved.snapshot.detail.sourceCodeBlocks || [], previousSignature: "", ownedDialog: null, snapshot: saved.snapshot};
+    const snapshot = current ? {...saved.snapshot, detail: current} : saved.snapshot;
+    const blocks = saved.snapshot.detail.sourceCodeBlocks || [];
+    const restored = {id: saved.id, startedAt: saved.startedAt, url: doc.location.href, identity: expected, stepped: true, cursor: saved.cursor, status: saved.status, message: saved.message, waitingIndex: saved.pendingManual ? Number(saved.pendingManual.itemId) : undefined, running: false, cancelled: false, options: {pollMs: 200, stableMs: 1000, loadTimeoutMs: 12000, closeTimeoutMs: 2500, betweenMs: 400, wrongOnly: saved.wrongOnly}, discovered: saved.discovered, items, blocks, previousSignature: "", ownedDialog: null, snapshot};
     doc.defaultView[KEY] = restored;
     return restored;
   }
@@ -280,12 +307,12 @@
     const job = requireJob(doc, saved);
     const current = pending(job);
     if (!current || job.running) throw new Error("当前没有待补充的题目");
-    if (job.options.wrongOnly && !wrongSourcePlan(read(doc)).targets.some(target => target.questionNumber === current.questionNumber && target.questionTitle === current.questionTitle)) {
-      throw new Error("当前页面已不满足最新未通过的编程题条件");
-    }
+    const detail = read(doc);
+    const target = locateTarget(job.options.wrongOnly ? wrongSourcePlan(detail).targets : detail.sourceTargets, current);
+    if (!target) throw new Error("当前页面没有可唯一对应的本题源码入口");
     if (job.ownedDialog?.isConnected && visible(job.ownedDialog)) return true;
     if (dialogs(doc).length) throw new Error("请先关闭网页上已有的弹窗");
-    const {link, error} = sourceLink(doc, job.items[Number(current.itemId)]);
+    const {link, error} = sourceLink(doc, target);
     if (error) throw new Error(error);
     link.click();
     const deadline = Date.now() + job.options.closeTimeoutMs;
@@ -304,7 +331,7 @@
     if (doc.location.href !== request.url) throw new Error("作业地址已改变");
     const current = read(doc);
     if (identity(current) !== identity({metadata: request.metadata})) throw new Error("作业身份已改变");
-    const target = wrongSourcePlan(current).targets.find(item => item.questionNumber === request.questionNumber && item.questionTitle === request.questionTitle);
+    const target = locateTarget(wrongSourcePlan(current).targets, request);
     if (!target) return {status: "skipped", reason: "当前页面已不满足最新未通过的编程题条件", blocks: []};
     const job = {url: request.url, identity: identity(current), options: {pollMs: 180, stableMs: 700, loadTimeoutMs: 8500, closeTimeoutMs: 1800, ...options}, previousSignature: "", ownedDialog: null};
     let outcome;

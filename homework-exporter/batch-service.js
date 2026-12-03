@@ -162,6 +162,15 @@
       if (result.closed === false) available = false;
     }
     detail.sourceCodeBlocks = sources;
+    if (sourceOutcomes.length) {
+      detail.sourceCollection = {
+        discovered: plan.targets.length, total: sourceOutcomes.length,
+        success: sourceOutcomes.filter(item => item.status === "success").length,
+        partial: sourceOutcomes.filter(item => item.status === "partial").length,
+        message: "仅处理最新未通过的编程题，详情见逐题状态",
+        items: sourceOutcomes.map(item => ({...item, questionTitle: `第 ${item.questionNumber} 题 · ${item.questionTitle}`}))
+      };
+    }
     delete detail.sourceTargets;
     delete detail.expandTargets;
     detail.warnings = detail.warnings.filter(warning => !/^本次未取得已打开弹窗的学生源码|^仅记录当前页面已加载/.test(warning));

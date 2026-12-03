@@ -89,6 +89,81 @@ test("批次只展开已识别题目，保留正文而不打开已通过源码",
   assert.equal(result.plan.targets.length, 0);
 });
 
+test("展开长题卡后按题号保留题干，从无标题提交弹窗读取最新错题的完整源码", async t => {
+  const stem = "请输出数组中最大值与最小值之和。";
+  const dom = new JSDOM(`<main><div>第18课-数组应用</div><div>学生姓名 示例学员</div>
+    <div>所属班级 演示班</div><div>上课时间 2026-11-28 15:32 - 18:30</div><div>题目总数 3</div>
+    <div>最新答题结果 ${dot(1, true)}${dot(2, true)}${dot(3, false)}</div><div>作业具体内容</div>
+    <div><span>1.</span><span>必做填空题-有序</span><span>课后选择1</span><p>请写出循环条件。</p></div>
+    <div><span>2.</span><span>必做编程题</span><span>判断下标</span><button data-question="2">查看源码</button><p>${"示例题干。".repeat(80)}</p></div>
+    <div><span>3.</span><span>编程题极值求和</span><button data-question="3">查看源码</button><div>提交次数<span>1</span></div>
+      <button class="expand">展开</button><p>${"示例题干。".repeat(80)}</p></div></main>`, {url: origin + detailPath(9020), runScripts: "outside-only"});
+  t.after(() => dom.window.close());
+  for (const name of ["detail-extractor.js", "editor-reader.js", "extractor.js", "auto-source.js"]) dom.window.eval(fs.readFileSync(path.join(root, name), "utf8"));
+  const doc = dom.window.document;
+  doc.querySelector(".expand").onclick = event => {
+    event.currentTarget.insertAdjacentHTML("afterend", `<p>${stem}</p>`);
+    event.currentTarget.textContent = "收起";
+  };
+  const opened = [];
+  for (const button of doc.querySelectorAll("[data-question]")) button.onclick = () => {
+    opened.push(Number(button.dataset.question));
+    const dialog = doc.createElement("div");
+    dialog.className = "ant-modal";
+    dialog.innerHTML = '<div class="source-code"><div class="CodeMirror"><pre>editor viewport</pre></div></div>'
+      + '<span>未通过</span><button>版本1</button><button aria-label="关闭">×</button>';
+    dialog.querySelector(".CodeMirror").CodeMirror = {getValue: () => "int main() {\n  return 1;\n}"};
+    dialog.querySelector("[aria-label]").onclick = () => dialog.remove();
+    doc.body.append(dialog);
+  };
+  const engine = dom.window.HomeworkAutoSources;
+  const {detail, plan} = await engine.captureBatch(doc, doc.location.href, {waitMs: 0});
+  assert.deepEqual(Array.from(detail.questions, q => [q.number, q.title, q.type]), [
+    [1, "课后选择1", "填空题"], [2, "判断下标", "编程题"], [3, "极值求和", "编程题"]
+  ]);
+  assert.match(detail.questions[2].contentMarkdown, new RegExp(stem));
+  assert.deepEqual(Array.from(plan.targets, q => q.questionNumber), [3]);
+  const timing = {pollMs: 5, stableMs: 15, loadTimeoutMs: 520, betweenMs: 0};
+  const request = {url: doc.location.href, metadata: detail.metadata, questionNumber: 3, questionTitle: "极值求和"};
+  const out = await engine.batchCode(doc, request, timing);
+  assert.equal(out.status, "success");
+  assert.equal(out.blocks[0].questionNumber, 3);
+  assert.equal(out.blocks[0].text, "int main() {\n  return 1;\n}");
+  assert.equal(out.blocks[0].method, "CodeMirror 编辑器文本");
+  assert.deepEqual(opened, [3]);
+  assert.equal(doc.querySelector(".ant-modal"), null);
+  const state = await engine.start(doc, {stepped: true, wrongOnly: true, expandQuestions: true, ...timing});
+  const sidebar = await engine.advance(doc, state);
+  assert.equal(sidebar.status, "complete");
+  assert.match(sidebar.snapshot.detail.questions[2].contentMarkdown, new RegExp(stem));
+  assert.equal(sidebar.snapshot.detail.sourceCodeBlocks[0].questionNumber, 3);
+  assert.deepEqual(opened, [3, 3]);
+  const {buildDetail, detailMarkdown} = require("../homework-exporter/report.js");
+  const md = detailMarkdown(buildDetail(sidebar.snapshot));
+  assert.match(md, /第 3 题 · 极值求和 · 学生提交源码/);
+  assert.match(md, new RegExp(stem));
+  assert.match(md, /int main\(\) \{\n  return 1;\n\}/);
+});
+
+test("源码窗口明确标注其他题号时不归入当前错题", async t => {
+  const dom = new JSDOM(sampleDetail(), {url: origin + detailPath(9021)});
+  t.after(() => dom.window.close());
+  const doc = dom.window.document;
+  doc.querySelector('[data-number="5"]').onclick = () => {
+    const dialog = doc.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.innerHTML = "<h2>第 6 题 · 查看源码</h2><pre>int wrong_question;</pre><button>关闭</button>";
+    dialog.querySelector("button").onclick = () => dialog.remove();
+    doc.body.append(dialog);
+  };
+  const engine = require("../homework-exporter/auto-source.js");
+  const detail = detailParser.extractDocument(doc);
+  const result = await engine.batchCode(doc, {url: doc.location.href, metadata: detail.metadata, questionNumber: 5, questionTitle: "数组元素最大值"},
+    {loadTimeoutMs: 110, stableMs: 10, pollMs: 5});
+  assert.equal(result.status, "failed");
+  assert.deepEqual(result.blocks, []);
+});
+
 function listPage(href, ids, total = 3) {
   return new JSDOM(`<main><label><input type="radio" checked>待批改</label>
     <table><thead><tr><th>学生姓名</th></tr></thead><tbody>${ids.map(id => `<tr data-row-key="${id}"><td>虚构${id}</td></tr>`).join("")}</tbody></table>

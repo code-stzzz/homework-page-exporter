@@ -134,7 +134,7 @@
         const result = {id: crypto.randomUUID(), status: "scanned", snapshot, running: false};
         await set(page.key, result); return {state: result};
       }
-      if (message.action === "start") state = await invoke(page, "start", {stepped: true, wrongOnly: true});
+      if (message.action === "start") state = await invoke(page, "start", {stepped: true, wrongOnly: true, expandQuestions: true});
       else {
         if (!state?.items || state.id !== message.jobId) throw new Error("采集任务已变化，请重新打开本页进度");
         if (message.action === "reopen") { await invoke(page, "reopen", state); return {}; }

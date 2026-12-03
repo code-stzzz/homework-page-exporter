@@ -154,7 +154,8 @@
       if (job.cancelled || !available) result = {status: "not-read", reason: job.cancelled ? "本次手动暂停" : "上一个源码弹窗需手动关闭"};
       else try {
         result = await execute(job.runner, "MAIN", request => globalThis.HomeworkAutoSources.batchCode(document, request),
-          [{url, metadata: detail.metadata, questionNumber: question.questionNumber, questionTitle: question.questionTitle}], documentId);
+          [{url, metadata: detail.metadata, questionNumber: question.questionNumber, questionTitle: question.questionTitle,
+            extendedWait: Boolean(existing)}], documentId);
         if (!result) throw new Error("源码弹窗未返回读取结果");
       } catch (error) { result = {status: "failed", reason: error.message}; }
       sourceOutcomes.push({questionNumber: question.questionNumber, questionTitle: question.questionTitle, status: result.status, reason: result.reason});
@@ -244,7 +245,7 @@
     job.status = "running";
     try {
       await persist(job);
-      const tab = await chrome.tabs.create({windowId: job.windowId, url: List.pageUrl(job.scope, job.mode === "sample" ? job.scope.page : 1), active: false});
+      const tab = await chrome.tabs.create({windowId: job.windowId, url: List.pageUrl(job.scope, job.mode === "sample" ? job.scope.page : 1), active: Boolean(retry)});
       job.runner = tab.id;
       if (job.phase === "discover") await discover(job);
       const indexes = retry || job.queue.map((_, index) => index).filter(index => !job.results[index]);

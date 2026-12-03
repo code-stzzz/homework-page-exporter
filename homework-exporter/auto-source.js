@@ -120,6 +120,7 @@
     Object.assign(item, freshTarget);
     const before = new Map(dialogs(doc, false).map(dialog => [dialog, rawCode(dialog)]));
     let active = null, candidate = null, stableText = "", stableSince = 0, emptySeen = false, fresh = false;
+    let unreadableFrame = false;
     function finish(blocks) {
       const assigned = blocks.map(block => ({...block, sourceKind: "student", questionNumber: freshTarget.questionNumber,
         questionTitle: freshTarget.questionNumber ? freshTarget.questionTitle : "", association: freshTarget.questionNumber
@@ -143,6 +144,7 @@
           if (loading(active)) { emptySeen = true; candidate = null; stableSince = 0; await sleep(doc, job.options.pollMs); continue; }
           const detail = read(doc);
           if (identity(detail) !== job.identity) throw new Error("学生或课次已变化，已停止读取");
+          unreadableFrame = detail.warnings.some(warning => /^源码窗口含无法访问的 iframe|^源码 iframe 不允许/.test(warning));
           const blocks = detail.sourceCodeBlocks.filter(block => {
             const number = block.explicitNumber || block.questionNumber;
             return block.sourceKind !== "reference" && (!number || !item.questionNumber || number === item.questionNumber)
@@ -169,7 +171,11 @@
         await sleep(doc, job.options.pollMs);
       }
       if (candidate && fresh && Date.now() - stableSince >= job.options.stableMs) return finish(candidate);
-      return {status: "failed", reason: candidate && !fresh ? "弹窗可能沿用上一题内容，未归入本题；请手动核对" : "等待源码加载超时，未取得可确认的本题代码"};
+      let reason = "源码弹窗已打开，等待编辑器返回本题代码超时";
+      if (!active) reason = "点击本题查看源码后，等待源码弹窗打开超时";
+      else if (candidate && !fresh) reason = "弹窗可能沿用上一题内容，未归入本题；请手动核对";
+      else if (unreadableFrame) reason = "源码弹窗含无法读取的内嵌页面，请从网页复制本题源码补充";
+      return {status: "failed", reason};
     }
   }
   function checkpoint(job) {
@@ -338,7 +344,7 @@
     if (identity(current) !== identity({metadata: request.metadata})) throw new Error("作业身份已改变");
     const target = locateTarget(wrongSourcePlan(current).targets, request);
     if (!target) return {status: "skipped", reason: "当前页面已不满足最新未通过的编程题条件", blocks: []};
-    const job = {url: request.url, identity: identity(current), options: {pollMs: 180, stableMs: 700, loadTimeoutMs: 8500, closeTimeoutMs: 1800, ...options}, previousSignature: "", ownedDialog: null};
+    const job = {url: request.url, identity: identity(current), options: {pollMs: 180, stableMs: 700, loadTimeoutMs: request.extendedWait ? 24000 : 8500, closeTimeoutMs: 1800, ...options}, previousSignature: "", ownedDialog: null};
     let outcome;
     try { outcome = await captureOne(doc, job, target); }
     catch (error) { outcome = {status: "failed", reason: error.message}; }

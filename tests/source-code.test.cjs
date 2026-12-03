@@ -50,6 +50,27 @@ test("CodeMirror完整值优先于当前可见行，隐藏编辑器不读，不�
   dom.window.close();
 });
 
+test("CodeMirror 6 从当前弹窗对应的文档模型读取完整源码", t => {
+  const dom = domWith(`<div role="dialog"><h2>查看源码</h2>
+    <div class="cm-editor"><div class="cm-content"><div class="cm-line">&#8203;</div></div></div>
+    <div class="cm-editor"><div class="cm-content"><div class="cm-line">&#8203;</div></div></div></div>`);
+  t.after(() => dom.window.close());
+  const [node, unrelated] = dom.window.document.querySelectorAll(".cm-editor");
+  const content = node.querySelector(".cm-content");
+  const view = {dom: node, contentDOM: content, state: {doc: {length: source.length, toString: () => source}}};
+  unrelated.querySelector(".cm-content").cmView = {view};
+  for (const property of ["cmView", "cmTile"]) {
+    delete content.cmView;
+    delete content.cmTile;
+    content[property] = property === "cmView" ? {view} : {root: {view}};
+    const detail = capture(dom, models(dom));
+    assert.equal(detail.sourceCodeBlocks.length, 1);
+    assert.equal(detail.sourceCodeBlocks[0].text, source);
+    assert.equal(detail.sourceCodeBlocks[0].complete, true);
+    assert.match(detail.sourceCodeBlocks[0].method, /CodeMirror 6/);
+  }
+});
+
 test("只有虚拟编辑器当前行时标记不完整，不冒充完整提交", () => {
   const dom = domWith(`<div role="dialog"><h2>源码</h2><div class="monaco-editor"><div class="view-lines"><div class="view-line">    total += i;</div></div></div></div>`);
   const detail = capture(dom);

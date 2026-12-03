@@ -245,10 +245,10 @@ function anonymousList(href, ids, total) {
     <div>共 ${total} 条</div></main>`, {url: href});
 }
 
-function setupWorker(t, {makeList = (href, ids) => listPage(href, ids), savedJob, startUrl = url} = {}) {
+function setupWorker(t, {makeList = (href, ids) => listPage(href, ids), savedJob, startUrl = url, recoverSource = false} = {}) {
   const store = new Map();
   if (savedJob) store.set(JSON.stringify("active"), savedJob);
-  const pageLogs = [], sourceLogs = [], generated = [];
+  const pageLogs = [], sourceLogs = [], generated = [], runnerVisibility = [];
   const tabs = new Map([[1, {id: 1, windowId: 9, url: startUrl, status: "complete"}]]);
   const startScope = List.parseList(startUrl);
   let listener;
@@ -282,7 +282,8 @@ function setupWorker(t, {makeList = (href, ids) => listPage(href, ids), savedJob
       query: async () => [tabs.get(1)],
       get: async id => tabs.get(id),
       create: async info => {
-        assert.equal(info.active, false); const tab = {id: 2, status: "complete", ...info}; tabs.set(2, tab); return tab;
+        runnerVisibility.push(info.active);
+        const tab = {id: 2, status: "complete", ...info}; tabs.set(2, tab); return tab;
       },
       update: async (id, info) => {assert.equal(id, 2); Object.assign(tabs.get(id), info);},
       remove: async id => {assert.equal(id, 2); tabs.delete(id);}
@@ -311,6 +312,11 @@ function setupWorker(t, {makeList = (href, ids) => listPage(href, ids), savedJob
       const id = List.detailUrl(current).homeworkId;
       if (call.includes(".batchCode(")) {
         sourceLogs.push([id, args[0].questionNumber]);
+        if (recoverSource && tabs.get(2).active && args[0].extendedWait) {
+          return [{result: {status: "success", closed: true, blocks: [
+            {sourceKind: "student", questionNumber: args[0].questionNumber, text: "int main() { return 0; }", complete: true}
+          ]}}];
+        }
         return [{result: {status: "failed", reason: "演示编辑器无法读取", closed: true}}];
       }
       const dom = new JSDOM(sampleDetail({wrong: id === "12"}), {url: current});
@@ -336,7 +342,7 @@ function setupWorker(t, {makeList = (href, ids) => listPage(href, ids), savedJob
     }
     assert.fail("批次未结束");
   }
-  return {send, done, pageLogs, sourceLogs, generated, tabs};
+  return {send, done, pageLogs, sourceLogs, generated, tabs, runnerVisibility};
 }
 
 test("后台确认全量分页，失败源码记为部分结果并继续，完成后自动调用本机反馈", async t => {
@@ -353,6 +359,23 @@ test("后台确认全量分页，失败源码记为部分结果并继续，完�
   assert.equal(worker.generated[0].batch.records[1].sourceOutcomes[0].status, "failed");
   assert.equal(worker.tabs.get(1).url, url);
   assert.equal(worker.tabs.has(2), false);
+});
+
+test("只有异常记录进入前台重试并启用延长等待，补齐后保留同一批作业", async t => {
+  const worker = setupWorker(t, {recoverSource: true});
+  await worker.send("start", {mode: "all"});
+  const before = await worker.done();
+  assert.equal(before.partial, 1);
+  assert.equal((await worker.send("retry", {jobId: before.id})).ok, true);
+  const after = await worker.done();
+  assert.equal(after.id, before.id);
+  assert.equal(after.succeeded, 3);
+  assert.equal(after.partial, 0);
+  assert.deepEqual(worker.runnerVisibility, [false, true]);
+  assert.deepEqual(worker.sourceLogs, [["12", 5], ["12", 5]]);
+  const {batch} = await worker.send("export", {jobId: after.id});
+  assert.equal(batch.records[1].sourceOutcomes[0].status, "success");
+  assert.equal(batch.records[1].detail.sourceCodeBlocks[0].text, "int main() { return 0; }");
 });
 
 test("单样本只出一份，导出包不带同页其他学生的原始行", async t => {

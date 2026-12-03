@@ -37,6 +37,17 @@
       }
       // Read existing instances only; never create editors or models.
       for (const node of doc.querySelectorAll(".CodeMirror")) if (typeof node.CodeMirror?.getValue === "function") read(node, "CodeMirror 编辑器文本", () => node.CodeMirror.getValue());
+      for (const node of doc.querySelectorAll(".cm-editor")) {
+        read(node, "CodeMirror 6 编辑器文本", () => {
+          const content = node.querySelector(".cm-content");
+          if (!content || !visible(content)) return null;
+          const editor = win.CodeMirror?.EditorView || win.EditorView;
+          const view = editor?.findFromDOM?.(node) || content.cmView?.view || content.cmTile?.root?.view;
+          const model = view?.state?.doc;
+          if (view?.dom !== node || view.contentDOM !== content || typeof model?.length !== "number") return null;
+          return model.toString();
+        });
+      }
       for (const node of doc.querySelectorAll(".ace_editor")) if (typeof node.env?.editor?.getValue === "function") read(node, "Ace 编辑器文本", () => node.env.editor.getValue());
       try {
         const editors = win.monaco?.editor?.getEditors?.();

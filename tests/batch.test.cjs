@@ -92,12 +92,13 @@ test("批次只展开已识别题目，保留正文而不打开已通过源码",
 test("展开长题卡后按题号保留题干，从无标题提交弹窗读取最新错题的完整源码", async t => {
   const stem = "请输出数组中最大值与最小值之和。";
   const dom = new JSDOM(`<main><div>第18课-数组应用</div><div>学生姓名 示例学员</div>
-    <div>所属班级 演示班</div><div>上课时间 2026-11-28 15:32 - 18:30</div><div>题目总数 3</div>
-    <div>最新答题结果 ${dot(1, true)}${dot(2, true)}${dot(3, false)}</div><div>作业具体内容</div>
+    <div>所属班级 演示班</div><div>上课时间 2026-11-28 15:32 - 18:30</div><div>题目总数 4</div>
+    <div>最新答题结果 ${dot(1, true)}${dot(2, true)}${dot(3, false)}${dot(4, true)}</div><div>作业具体内容</div>
     <div><span>1.</span><span>必做填空题-有序</span><span>课后选择1</span><p>请写出循环条件。</p></div>
     <div><span>2.</span><span>必做编程题</span><span>判断下标</span><button data-question="2">查看源码</button><p>${"示例题干。".repeat(80)}</p></div>
     <div><span>3.</span><span>编程题极值求和</span><button data-question="3">查看源码</button><div>提交次数<span>1</span></div>
-      <button class="expand">展开</button><p>${"示例题干。".repeat(80)}</p></div></main>`, {url: origin + detailPath(9020), runScripts: "outside-only"});
+      <button class="expand">展开</button><p>${"示例题干。".repeat(80)}</p></div>
+    <div><span>4.</span><span>必做组合题</span><span>进阶训练4</span><p>观察代码并回答问题。</p><p>1、</p><p>填入初值。</p><p>2、</p><p>填入结束条件。</p></div></main>`, {url: origin + detailPath(9020), runScripts: "outside-only"});
   t.after(() => dom.window.close());
   for (const name of ["detail-extractor.js", "editor-reader.js", "extractor.js", "auto-source.js"]) dom.window.eval(fs.readFileSync(path.join(root, name), "utf8"));
   const doc = dom.window.document;
@@ -119,8 +120,9 @@ test("展开长题卡后按题号保留题干，从无标题提交弹窗读取�
   const engine = dom.window.HomeworkAutoSources;
   const {detail, plan} = await engine.captureBatch(doc, doc.location.href, {waitMs: 0});
   assert.deepEqual(Array.from(detail.questions, q => [q.number, q.title, q.type]), [
-    [1, "课后选择1", "填空题"], [2, "判断下标", "编程题"], [3, "极值求和", "编程题"]
+    [1, "课后选择1", "填空题"], [2, "判断下标", "编程题"], [3, "极值求和", "编程题"], [4, "进阶训练4", "组合题"]
   ]);
+  assert.match(detail.questions[3].contentMarkdown, /填入结束条件/);
   assert.match(detail.questions[2].contentMarkdown, new RegExp(stem));
   assert.deepEqual(Array.from(plan.targets, q => q.questionNumber), [3]);
   const timing = {pollMs: 5, stableMs: 15, loadTimeoutMs: 520, betweenMs: 0};

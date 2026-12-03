@@ -93,6 +93,40 @@ test("加载占位不会作为源码导出；失败后保留弹窗以便复制�
   dom.window.close();
 });
 
+test("跳过零宽占位并等待编辑器模型，超时后才保留真实的可见片段", async t => {
+  const dom = page(3);
+  t.after(() => dom.window.close());
+  const [first, second, third] = dom.window.document.querySelectorAll("a");
+  const fullSource = "int main() {\n  return 1;\n}";
+  for (const [index, link] of [first, second, third].entries()) {
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      const dialog = modal(dom, "\u200b");
+      const viewer = dialog.querySelector("pre");
+      viewer.className = "CodeMirror";
+      if (index === 2) return;
+      dom.window.setTimeout(() => { viewer.textContent = "int main() {"; }, 25);
+      if (index === 0) {
+        dom.window.setTimeout(() => { viewer.CodeMirror = {getValue: () => fullSource}; }, 90);
+      }
+    });
+  }
+  const api = dom.window.HomeworkAutoSources;
+  const started = api.start(dom.window.document, {...options, loadTimeoutMs: 300, stepped: true});
+  const state = await api.advance(dom.window.document, started);
+  assert.equal(state.items[0].status, "success");
+  assert.equal(state.snapshot.detail.sourceCodeBlocks[0].method, "CodeMirror 编辑器文本");
+  assert.equal(state.snapshot.detail.sourceCodeBlocks[0].text, fullSource);
+  const partial = await api.advance(dom.window.document, state);
+  assert.equal(partial.items[1].status, "partial");
+  assert.equal(partial.snapshot.detail.sourceCodeBlocks[1].text, "int main() {");
+  const afterSkip = await api.supplement(dom.window.document, partial, {jobId: partial.id, itemId: "1", action: "skip"});
+  const timedOut = await api.advance(dom.window.document, afterSkip);
+  assert.equal(timedOut.items[2].status, "failed");
+  assert.deepEqual(Array.from(timedOut.snapshot.detail.sourceCodeBlocks, block => block.questionNumber), [5, 6]);
+  assert.doesNotMatch(md(timedOut), /\u200b/);
+});
+
 test("停止后保留已读取源码，未处理题目明确列出，关闭的插件可恢复状态", async () => {
   const dom = page(3); let count = 0;
   [...dom.window.document.querySelectorAll("a")].forEach(link => link.addEventListener("click", event => {

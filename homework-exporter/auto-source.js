@@ -120,6 +120,14 @@
     Object.assign(item, freshTarget);
     const before = new Map(dialogs(doc, false).map(dialog => [dialog, rawCode(dialog)]));
     let active = null, candidate = null, stableText = "", stableSince = 0, emptySeen = false, fresh = false;
+    function finish(blocks) {
+      const assigned = blocks.map(block => ({...block, sourceKind: "student", questionNumber: freshTarget.questionNumber,
+        questionTitle: freshTarget.questionNumber ? freshTarget.questionTitle : "", association: freshTarget.questionNumber
+          ? "按本题“查看源码”入口逐题采集" : "入口未能可靠识别题号，请老师核对", collectedAt: new Date().toISOString()}));
+      job.previousSignature = signature(assigned);
+      const complete = assigned.every(block => block.complete);
+      return {status: complete ? "success" : "partial", reason: complete ? "已取得源码文本，请核对" : "仅取得部分代码，请核对完整性", blocks: assigned};
+    }
     {
       link.click();
       const end = Date.now() + job.options.loadTimeoutMs;
@@ -127,20 +135,22 @@
         check(doc, job);
         const opened = dialogs(doc);
         if (opened.length > 1) throw new Error("同时出现多个窗口，无法可靠对应本题，已停止");
-        if (opened.length === 1) {
+        if (!opened.length) {
+          candidate = null;
+          stableSince = 0;
+        } else {
           active = opened[0]; job.ownedDialog = active;
           if (loading(active)) { emptySeen = true; candidate = null; stableSince = 0; await sleep(doc, job.options.pollMs); continue; }
           const detail = read(doc);
           if (identity(detail) !== job.identity) throw new Error("学生或课次已变化，已停止读取");
           const blocks = detail.sourceCodeBlocks.filter(block => {
             const number = block.explicitNumber || block.questionNumber;
-            const placeholder = /^(?:加载中|正在加载|loading|暂无源码|暂无代码|暂无提交|未提交|无代码)[.。…\s!！]*$/i.test(flat(block.text));
             return block.sourceKind !== "reference" && (!number || !item.questionNumber || number === item.questionNumber)
               && (block.sourceKind === "student" || (item.questionNumber && (number === item.questionNumber || block.submissionViewer)))
-              && block.text.trim() && !placeholder;
+              && Details.hasSourceText(block.text);
           });
           if (!blocks.length) {
-            if (!detail.sourceCodeBlocks.length && !rawCode(active)) emptySeen = true;
+            if (!detail.sourceCodeBlocks.length && !Details.hasSourceText(rawCode(active))) emptySeen = true;
             candidate = null;
             stableSince = 0;
           }
@@ -151,19 +161,14 @@
             // of fresh content; identical legitimate programs may conservatively time out.
             // DOM highlighting/reflow alone does not prove that a reused model refreshed.
             fresh = emptySeen || (key !== job.previousSignature && (Boolean(job.previousSignature) || !before.has(active) || raw !== before.get(active)));
-            if (key !== stableText) { stableText = key; stableSince = Date.now(); }
+            if (!candidate || key !== stableText) { stableText = key; stableSince = Date.now(); }
             candidate = blocks;
-            if (fresh && Date.now() - stableSince >= job.options.stableMs) {
-              const assigned = blocks.map(block => ({...block, sourceKind: "student", questionNumber: freshTarget.questionNumber,
-                questionTitle: freshTarget.questionNumber ? freshTarget.questionTitle : "", association: freshTarget.questionNumber
-                  ? "按本题“查看源码”入口逐题采集" : "入口未能可靠识别题号，请老师核对", collectedAt: new Date().toISOString()}));
-              job.previousSignature = key;
-              return {status: assigned.every(block => block.complete) ? "success" : "partial", reason: assigned.every(block => block.complete) ? "已取得源码文本，请核对" : "仅取得部分代码，请核对完整性", blocks: assigned};
-            }
+            if (fresh && Date.now() - stableSince >= job.options.stableMs && blocks.every(block => block.complete)) return finish(blocks);
           }
         }
         await sleep(doc, job.options.pollMs);
       }
+      if (candidate && fresh && Date.now() - stableSince >= job.options.stableMs) return finish(candidate);
       return {status: "failed", reason: candidate && !fresh ? "弹窗可能沿用上一题内容，未归入本题；请手动核对" : "等待源码加载超时，未取得可确认的本题代码"};
     }
   }

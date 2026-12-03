@@ -6,6 +6,10 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   const flat = value => String(value ?? "").replace(/\s+/g, " ").trim();
+  function hasSourceText(value) {
+    const text = String(value ?? "").replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim();
+    return Boolean(text) && !/^(?:加载中|正在加载|loading|暂无源码|暂无代码|暂无提交|未提交|无代码)[.。…\s!！]*$/i.test(text);
+  }
   const escape = value => String(value).replace(/\\/g, "\\\\").replace(/[\[\]`*_<>|]/g, "\\$&");
   const SKIP = "script,style,template,noscript,svg,canvas,nav,aside,[role='navigation']";
   const CODE = "pre,.hljs,.CodeMirror,.CodeMirror-code,.ace_editor,.ace_text-layer,.monaco-editor,.view-lines,.cm-content,.ql-code-block-container,.code-block,.source-code,.sourceCode,.code-content,[data-code-block],[class*='language-']";
@@ -48,7 +52,7 @@
       }
       return parts.join(">");
     }
-    const editorValues = new Map((Array.isArray(options.editors) ? options.editors : []).filter(item => typeof item.path === "string" && typeof item.text === "string").map(item => [item.path, item]));
+    const editorValues = new Map((Array.isArray(options.editors) ? options.editors : []).filter(item => typeof item.path === "string" && typeof item.text === "string" && hasSourceText(item.text)).map(item => [item.path, item]));
     const body = doc.body;
     if (!body) return {detected: false, bodyMarkdown: "", metadata: {}, summary: {}, questions: [], attempts: [], warnings: ["页面没有可读取的正文。"]};
     const elements = [...body.querySelectorAll("*")].filter(node => visible(node) && !node.closest("pre,code,script,style,textarea,nav,aside"));
@@ -129,8 +133,8 @@
     const titlePattern = /^(?:进阶训练|强化训练|基础训练|拓展训练|随堂练习|课后练习|课后选择|题目|练习)\s*\d+/;
     const titleAnchors = labels.filter(node => titlePattern.test(flat(rawText(node))) && ![...node.children].some(child => titlePattern.test(flat(rawText(child)))));
     const cardSelector = "article,section,li,[data-question-id],[data-task-id],.question-item,.homework-item,[class*='questionItem'],[class*='homeworkItem'],[class*='question-detail']";
-    const typePattern = /单选题|多选题|判断题|填空题|编程题|简答题|创作题/;
-    const numberedPrefix = /^\s*(\d{1,3})\s*[.、．]\s*((?:非必做|必做|选做|选学|拓展)\s*)?(单选题|多选题|判断题|填空题|编程题|简答题|创作题)(?:\s*[-－—]\s*(?:有序|无序))?/;
+    const typePattern = /单选题|多选题|判断题|填空题|编程题|简答题|创作题|组合题/;
+    const numberedPrefix = /^\s*(\d{1,3})\s*[.、．]\s*((?:非必做|必做|选做|选学|拓展)\s*)?(单选题|多选题|判断题|填空题|编程题|简答题|创作题|组合题)(?:\s*[-－—]\s*(?:有序|无序))?/;
     const numbered = node => flat(rawText(node)).match(numberedPrefix);
     const typedHeaders = elements.filter(node => {
       if (!root.contains(node) || node.closest(DIALOG)) return false;
@@ -272,7 +276,7 @@
         for (const node of blocks) {
           const model = editorValues.get(framePath + pathOf(node));
           const text = model?.text || codeText(node);
-          if (!text.trim()) continue;
+          if (!hasSourceText(text)) continue;
           if (node.tagName === "TEXTAREA" && !/源码|代码/.test(title) && !(submissionViewer && node.readOnly)) continue;
           const virtual = node.matches(EDITOR + ",.CodeMirror-code,.ace_text-layer,.view-lines,.cm-content");
           const complete = model ? model.complete !== false : !virtual;
@@ -344,5 +348,5 @@
     if (!sourceCodeBlocks.length && [...root.querySelectorAll("a,button,span")].some(node => visible(node) && flat(rawText(node)) === "查看源码")) warnings.push("本次未取得已打开弹窗的学生源码。请先点题目旁“查看源码”，保持窗口打开后再读取；答案解析中的代码仍属于参考代码。");
     return {detected: detected || sourceCodeBlocks.length > 0, metadata, summary, attempts, questions, imageCount, bodyMarkdown, sourceCodeBlocks, sourceTargets, expandTargets, warnings};
   }
-  return {extractDocument};
+  return {extractDocument, hasSourceText};
 });
